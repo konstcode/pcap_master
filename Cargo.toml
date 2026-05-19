@@ -1,6 +1,6 @@
-[package]
-name = "pcap_master"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+resolver = "3"
+members = ["pm_agent","pm_host"]
 
-[dependencies]
+[workspace.dependencies]
+tokio = { version = "1.52.3", features = ["full"] }
