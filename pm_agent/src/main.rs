@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::io;
+use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 #[tokio::main]
@@ -17,25 +17,22 @@ async fn main() {
     }
 }
 
-async fn process(stream: TcpStream) -> Result<(), Box<dyn Error>> {
+async fn process(mut stream: TcpStream) -> Result<(), Box<dyn Error>> {
+    stream.readable().await?;
+
+    let mut buf = vec![0; 128];
+
     loop {
-        stream.readable().await?;
+        let n = stream.read(&mut buf).await?;
 
-        let mut buf = [0; 4096];
-
-        match stream.try_read(&mut buf) {
-            Ok(0) => break Ok(()),
-            Ok(n) => {
-                println!("read {} bytes", n);
-            }
-            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                continue;
-            }
-            Err(e) => {
-                return Err(e.into());
-            }
+        if n == 0 {
+            break;
         }
+        let string = String::from_utf8(buf[..n].to_vec()).unwrap();
+        println!("GOT {}", string);
     }
+
+    Ok(())
 
     // let (status_line, filename) = match &request_line[..] {
     //     "GET / HTTP/1.1" => ("HTTP/1.1 200 OK", "hello.html"),

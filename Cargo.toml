@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["pm_agent","pm_host"]
+members = ["pm_agent","pm_host", "host"]
 
 [workspace.dependencies]
 tokio = { version = "1.52.3", features = ["full"] }
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1.20", features = ["full"] }
+http-body-util = "*"
+bytes = "1"
+host = { path = "host" }
