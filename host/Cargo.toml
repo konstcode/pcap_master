@@ -9,4 +9,6 @@ hyper = { workspace = true, features = ["full"] }
 hyper-util = { workspace = true}
 http-body-util.workspace = true
 bytes.workspace = true
+maud = "0.27.0"
+chrono.workspace = true
 

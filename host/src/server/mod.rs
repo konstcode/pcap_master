@@ -4,6 +4,7 @@
 // I was trying to add Connection struct but seem to much.
 // What we need:
 
+mod mvc;
 mod router;
 
 use hyper::{Request, body, server::conn::http1, service::service_fn};
