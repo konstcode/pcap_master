@@ -10,3 +10,5 @@ http-body-util = "*"
 bytes = "1"
 host = { path = "host" }
 chrono = "0.4"
+anyhow = "1.0"
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }

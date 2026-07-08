@@ -1,12 +1,11 @@
 use host::server::{Server, State};
 use std::error::Error;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let state = Arc::new(RwLock::new(State::new().await?)); // init DB pool, etc.
-    Server::new(state).await?;
+    let state = Arc::new(State::init().await?); // init DB pool, etc.
+    Server::init(state).await?;
     Ok(())
 }
 
