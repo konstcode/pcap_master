@@ -1,25 +1,16 @@
-// !TODO: Server instance that hold most of runtime data.
-// State special structure to save pools, db pool, agents, ets.
-// Server::run to run server.
-// I was trying to add Connection struct but seem to much.
-// What we need:
-// sqlx derive model, and status
+//! Entry point for pm_host crate. Run all server assets.
 
 mod mvc;
 mod router;
 
 use hyper::{Request, body, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use sqlx::{
-    Row,
-    sqlite::{SqlitePool, SqlitePoolOptions},
-};
-use std::collections::HashMap;
+use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
-use mvc::agents::Agent;
+use mvc::agents::{self, Agent, AgentId};
 use router::route;
 
 pub struct Server();
@@ -59,52 +50,31 @@ impl Server {
     }
 }
 
+/// Main runtime store for fast access like db pool and agents
 pub struct State {
     db: RwLock<SqlitePool>,
-    agents: HashMap<i64, Agent>,
+    agents: Vec<Agent>,
 }
 
 impl State {
+    /// Migrate DB, load all agents and db pool to state
     pub async fn init() -> anyhow::Result<Self> {
         let db = SqlitePoolOptions::new()
             .max_connections(5)
             .connect("sqlite://pcap_master.db?mode=rwc") // mode=rwc creates pcap_master.db if absent
             .await?;
 
-        sqlx::query(
-            r#"
-          CREATE TABLE IF NOT EXISTS agents (
-              id       INTEGER PRIMARY KEY AUTOINCREMENT,
-              name     TEXT    NOT NULL,
-              ip       TEXT    NOT NULL, 
-              port     INTEGER NOT NULL, 
-              status   TEXT    NOT NULL DEFAULT 'New',
-              created  TEXT    NOT NULL DEFAULT (datetime('now')),
-              UNIQUE (ip, port)
-          )
-          "#,
-        )
-        .execute(&db)
-        .await?;
+        sqlx::migrate!("./migrations").run(&db).await?;
 
-        println!("{}", insert(&db, "test", "127.0.0.2", 3344).await?);
+        let agents = agents::load_all(&db).await?;
 
         let db = RwLock::new(db);
 
-        Ok(Self {
-            db,
-            agents: HashMap::new(),
-        })
+        Ok(Self { db, agents })
     }
-}
 
-pub async fn insert(db: &SqlitePool, name: &str, ip: &str, port: i64) -> sqlx::Result<i64> {
-    let row = sqlx::query("INSERT INTO agents (name, ip, port) VALUES (?, ?, ?) RETURNING id")
-        .bind(name)
-        .bind(ip)
-        .bind(port)
-        .fetch_one(db)
-        .await?;
-
-    row.try_get("id") // pull the column out by name, returns Result
+    /// Get agent by AgentId from State store
+    pub async fn get_agent(&self, agent_id: AgentId) -> Option<&Agent> {
+        self.agents.iter().find(|&a| a.id() == agent_id)
+    }
 }

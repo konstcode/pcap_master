@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "agent"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -536,14 +543,11 @@ dependencies = [
 name = "host"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "bytes",
- "chrono",
  "http-body-util",
  "hyper",
  "hyper-util",
- "maud",
- "sqlx",
+ "pm_host",
  "tokio",
 ]
 
@@ -959,21 +963,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
-name = "pm_agent"
-version = "0.1.0"
-dependencies = [
- "tokio",
-]
-
-[[package]]
 name = "pm_host"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bytes",
- "host",
+ "chrono",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "maud",
+ "sqlx",
  "tokio",
 ]
 
