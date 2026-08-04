@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["pm_agent","pm_host", "host"]
+members = ["agent","pm_host", "host"]
 
 [workspace.dependencies]
 tokio = { version = "1.52.3", features = ["full"] }
@@ -8,5 +8,7 @@ hyper = { version = "1", features = ["full"] }
 hyper-util = { version = "0.1.20", features = ["full"] }
 http-body-util = "*"
 bytes = "1"
-host = { path = "host" }
+pm_host = { path = "pm_host" }
 chrono = "0.4"
+anyhow = "1.0"
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }

@@ -1,0 +1,223 @@
+// !TODO: Continue to add functionality to use it in controller and view
+use sqlx::{
+    Database, Decode, Encode, Row, Sqlite, Type,
+    encode::IsNull,
+    error::BoxDynError,
+    sqlite::{SqlitePool, SqliteRow, SqliteTypeInfo, SqliteValueRef},
+};
+use std::{fmt, net::IpAddr, str::FromStr};
+
+#[derive(sqlx::Type, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[sqlx(transparent)]
+pub struct AgentId(pub i64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ip(IpAddr);
+
+#[derive(sqlx::Type, Debug, PartialEq, Eq)]
+pub enum AgentStatus {
+    Active,
+    Disabled,
+    New,
+}
+
+/// Store Agent info, same attributes as in DB table
+#[derive(Debug)]
+pub struct Agent {
+    id: AgentId,
+    pub name: String,
+    pub ip: Ip,
+    pub port: i64,
+    pub status: AgentStatus,
+    pub created: String,
+}
+
+#[derive(Debug)]
+pub struct AgentNew {
+    pub name: String,
+    pub ip: Ip,
+    pub port: i64,
+}
+
+impl AgentNew {
+    pub fn new(name: &str, ip: &str, port: i64) -> anyhow::Result<Self> {
+        Ok(Self {
+            name: name.to_string(),
+            ip: Ip::from_str(ip)?,
+            port,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct AgentUpdate {
+    pub name: Option<String>,
+    pub ip: Option<Ip>,
+    pub port: Option<i64>,
+    pub status: Option<AgentStatus>,
+}
+
+impl Agent {
+    /// Instert to db and if successful, create new Agent instance
+    pub async fn new(db: &SqlitePool, agent: AgentNew) -> anyhow::Result<Agent> {
+        let row: SqliteRow = db_insert(db, &agent).await?;
+        Ok(Self {
+            id: row.get("id"),
+            name: agent.name,
+            ip: agent.ip,
+            port: agent.port,
+            status: AgentStatus::New,
+            created: row.get("created"),
+        })
+    }
+
+    /// Update in db and if successful, update Agent instance
+    pub async fn update(&self, db: &SqlitePool, changes: AgentUpdate) -> anyhow::Result<()> {
+        sqlx::query!(
+            r#"
+            UPDATE agents
+            SET name   = COALESCE(?, name),
+                port   = COALESCE(?, port),
+                status = COALESCE(?, status)
+            WHERE id = ?
+            "#,
+            changes.name,   // Option<String>   -> None binds NULL -> keeps current name
+            changes.port,   // Option<i64>
+            changes.status, // Option<AgentStatus>
+            self.id,
+        )
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete(&self, db: &SqlitePool) -> anyhow::Result<()> {
+        sqlx::query!(
+            r#"
+            DELETE FROM agents
+            WHERE id = ?
+            "#,
+            self.id
+        )
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    // send command
+    pub async fn send_command(&self, command: Command) {}
+
+    pub async fn enable() {}
+
+    pub fn id(&self) -> AgentId {
+        self.id
+    }
+}
+
+pub enum Command {
+    Ping,
+}
+
+pub enum Reply {
+    Pong,
+}
+
+pub async fn load_all(db: &SqlitePool) -> sqlx::Result<Vec<Agent>> {
+    sqlx::query_as!(
+        Agent,
+        r#"
+            SELECT id AS "id: AgentId",
+            name,
+            ip AS "ip: Ip",
+            port,
+            status AS "status: AgentStatus",
+            created
+            FROM agents
+        "#
+    )
+    .fetch_all(db)
+    .await
+}
+
+//async fn db_insert(db: &SqlitePool, name: &str, ip: &str, port: i64) -> sqlx::Result<SqliteRow> {
+async fn db_insert(db: &SqlitePool, agent: &AgentNew) -> sqlx::Result<SqliteRow> {
+    sqlx::query("INSERT INTO agents (name, ip, port) VALUES (?, ?, ?) RETURNING id, created")
+        .bind(&agent.name)
+        .bind(agent.ip)
+        .bind(agent.port)
+        .fetch_one(db)
+        .await
+}
+
+impl From<IpAddr> for Ip {
+    fn from(addr: IpAddr) -> Self {
+        Ip(addr)
+    }
+}
+
+impl FromStr for Ip {
+    type Err = std::net::AddrParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Ip(s.parse()?))
+    }
+}
+
+impl fmt::Display for Ip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Type<Sqlite> for Ip {
+    fn type_info() -> SqliteTypeInfo {
+        <String as Type<Sqlite>>::type_info()
+    }
+    fn compatible(ty: &SqliteTypeInfo) -> bool {
+        <String as Type<Sqlite>>::compatible(ty)
+    }
+}
+
+impl<'r> Decode<'r, Sqlite> for Ip {
+    fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
+        let s = <&str as Decode<Sqlite>>::decode(value)?;
+        Ok(s.parse()?) // AddrParseError: Error + Send + Sync -> BoxDynError
+    }
+}
+
+impl<'q> Encode<'q, Sqlite> for Ip {
+    fn encode_by_ref(
+        &self,
+        buf: &mut <Sqlite as Database>::ArgumentBuffer,
+    ) -> Result<IsNull, BoxDynError> {
+        <String as Encode<Sqlite>>::encode(self.0.to_string(), buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn new_then_load(pool: SqlitePool) -> anyhow::Result<()> {
+        let agent1 = Agent::new(&pool, AgentNew::new("edge-1", "192.168.1.10", 9000)?).await?;
+        let agent2 = Agent::new(&pool, AgentNew::new("edge-2", "192.168.1.10", 9001)?).await?;
+
+        let all = load_all(&pool).await?;
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, agent1.id);
+        assert_eq!(all[1].id, agent2.id);
+        assert_eq!(all[0].name, "edge-1");
+        assert_eq!(all[0].status, AgentStatus::New); // the DEFAULT 'New' took effect
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn duplicate_address_rejected(pool: SqlitePool) -> anyhow::Result<()> {
+        let agent_new = &AgentNew::new("edge-1", "192.168.1.10", 9000)?;
+        db_insert(&pool, agent_new).await?;
+        // UNIQUE (ip, port) should reject the second one
+        let err = db_insert(&pool, agent_new).await;
+        assert!(err.is_err());
+        Ok(())
+    }
+}

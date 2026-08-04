@@ -6,8 +6,11 @@ edition = "2024"
 [dependencies]
 tokio = { workspace = true, features = ["full"] }
 hyper = { workspace = true, features = ["full"] }
-hyper-util = { workspace = true, features = ["full"] }
-http-body-util = { workspace = true }
-bytes = { workspace = true }
-host = { workspace = true }
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+maud = "0.27.0"
+chrono.workspace = true
+anyhow.workspace = true
+sqlx.workspace = true
 
