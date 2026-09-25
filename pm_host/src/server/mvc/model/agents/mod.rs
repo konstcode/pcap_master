@@ -1,4 +1,6 @@
-// !TODO: Continue to add functionality to use it in controller and view
+pub mod commands;
+pub mod replies;
+
 use sqlx::{
     Database, Decode, Encode, Row, Sqlite, Type,
     encode::IsNull,
@@ -6,6 +8,8 @@ use sqlx::{
     sqlite::{SqlitePool, SqliteRow, SqliteTypeInfo, SqliteValueRef},
 };
 use std::{fmt, net::IpAddr, str::FromStr};
+
+use commands::Command;
 
 #[derive(sqlx::Type, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[sqlx(transparent)]
@@ -22,7 +26,7 @@ pub enum AgentStatus {
 }
 
 /// Store Agent info, same attributes as in DB table
-#[derive(Debug)]
+#[derive(PartialEq, Debug)]
 pub struct Agent {
     id: AgentId,
     pub name: String,
@@ -54,7 +58,6 @@ pub struct AgentUpdate {
     pub name: Option<String>,
     pub ip: Option<Ip>,
     pub port: Option<i64>,
-    pub status: Option<AgentStatus>,
 }
 
 impl Agent {
@@ -72,25 +75,37 @@ impl Agent {
     }
 
     /// Update in db and if successful, update Agent instance
-    pub async fn update(&self, db: &SqlitePool, changes: AgentUpdate) -> anyhow::Result<()> {
+    pub async fn update(&mut self, db: &SqlitePool, changes: AgentUpdate) -> anyhow::Result<()> {
         sqlx::query!(
             r#"
             UPDATE agents
             SET name   = COALESCE(?, name),
                 port   = COALESCE(?, port),
-                status = COALESCE(?, status)
+                ip     = COALESCE(?, ip)
             WHERE id = ?
             "#,
-            changes.name,   // Option<String>   -> None binds NULL -> keeps current name
-            changes.port,   // Option<i64>
-            changes.status, // Option<AgentStatus>
+            changes.name, // Option<String>   -> None binds NULL -> keeps current name
+            changes.port, // Option<i64>
+            changes.ip,   // Option<AgentStatus>
             self.id,
         )
         .execute(db)
         .await?;
+
+        if let Some(n) = changes.name {
+            self.name = n;
+        }
+        if let Some(p) = changes.port {
+            self.port = p;
+        }
+        if let Some(i) = changes.ip {
+            self.ip = i;
+        }
+
         Ok(())
     }
 
+    ///Remove agent from DB, don't forget remove from vector of agents
     pub async fn delete(&self, db: &SqlitePool) -> anyhow::Result<()> {
         sqlx::query!(
             r#"
@@ -195,6 +210,8 @@ impl<'q> Encode<'q, Sqlite> for Ip {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Ok;
+
     use super::*;
 
     #[sqlx::test(migrations = "./migrations")]
@@ -218,6 +235,41 @@ mod tests {
         // UNIQUE (ip, port) should reject the second one
         let err = db_insert(&pool, agent_new).await;
         assert!(err.is_err());
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn update_and_check(pool: SqlitePool) -> anyhow::Result<()> {
+        let mut agent = Agent::new(&pool, AgentNew::new("edge-1", "192.168.1.10", 9000)?).await?;
+        agent
+            .update(
+                &pool,
+                AgentUpdate {
+                    name: Some(String::from("edge-2")),
+                    ip: None,
+                    port: Some(9001),
+                },
+            )
+            .await?;
+
+        let all = load_all(&pool).await?;
+        assert_eq!(all[0].id, agent.id);
+        assert_eq!(all[0].name, agent.name);
+        assert_eq!(all[0].ip, agent.ip);
+        assert_eq!(all[0].port, agent.port);
+        Ok(())
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn create_and_delete(pool: SqlitePool) -> anyhow::Result<()> {
+        let agent = Agent::new(&pool, AgentNew::new("edge-1", "192.168.1.10", 9000)?).await?;
+
+        let all = load_all(&pool).await?;
+        assert_eq!(all.first().unwrap().name, agent.name);
+
+        agent.delete(&pool).await?;
+        let all = load_all(&pool).await?;
+        assert_eq!(all.first(), None::<&Agent>);
         Ok(())
     }
 }
