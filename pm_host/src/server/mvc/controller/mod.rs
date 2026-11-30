@@ -9,9 +9,5 @@ use super::view;
 pub mod agents;
 
 pub async fn index(state: Arc<State>) -> Response<Full<Bytes>> {
-    Response::new(Full::new(view::hello_world().0.into()))
-}
-
-pub async fn index_clicked(state: Arc<State>) -> Response<Full<Bytes>> {
-    Response::new(Full::new(view::clicked().0.into()))
+    Response::new(Full::new(view::hello_world(&state.agents().await).0.into()))
 }

@@ -8,7 +8,7 @@ use hyper_util::rt::TokioIo;
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, RwLockReadGuard};
 
 use mvc::agents::{self, Agent, AgentId};
 use router::route;
@@ -52,8 +52,8 @@ impl Server {
 
 /// Main runtime store for fast access like db pool and agents
 pub struct State {
-    db: RwLock<SqlitePool>,
-    agents: Vec<Agent>,
+    db: SqlitePool,
+    agents: RwLock<Vec<Agent>>,
 }
 
 impl State {
@@ -66,15 +66,25 @@ impl State {
 
         sqlx::migrate!("./migrations").run(&db).await?;
 
-        let agents = agents::load_all(&db).await?;
-
-        let db = RwLock::new(db);
+        let agents = RwLock::new(agents::load_all(&db).await?);
 
         Ok(Self { db, agents })
     }
 
+    /// All agents known to the host
+    pub async fn agents(&self) -> RwLockReadGuard<'_, Vec<Agent>> {
+        self.agents.read().await
+    }
+
     /// Get agent by AgentId from State store
-    pub async fn get_agent(&self, agent_id: AgentId) -> Option<&Agent> {
-        self.agents.iter().find(|&a| a.id() == agent_id)
+    /// The returned guard holds the read lock, so drop it before anything that needs `write`.
+    pub async fn get_agent(&self, agent_id: AgentId) -> Option<RwLockReadGuard<'_, Agent>> {
+        let agents = self.agents.read().await;
+        RwLockReadGuard::try_map(agents, |agents| agents.iter().find(|a| a.id() == agent_id)).ok()
+    }
+
+    /// Add an agent to the in-memory store (it must already be in the DB)
+    pub async fn add_agent(&self, agent: Agent) {
+        self.agents.write().await.push(agent);
     }
 }

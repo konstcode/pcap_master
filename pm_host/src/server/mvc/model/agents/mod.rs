@@ -1,15 +1,11 @@
-pub mod commands;
-pub mod replies;
-
 use sqlx::{
     Database, Decode, Encode, Row, Sqlite, Type,
     encode::IsNull,
     error::BoxDynError,
     sqlite::{SqlitePool, SqliteRow, SqliteTypeInfo, SqliteValueRef},
 };
-use std::{fmt, net::IpAddr, str::FromStr};
-
-use commands::Command;
+use std::{fmt, net::IpAddr, net::SocketAddr, str::FromStr};
+use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 #[derive(sqlx::Type, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[sqlx(transparent)]
@@ -49,6 +45,16 @@ impl AgentNew {
             name: name.to_string(),
             ip: Ip::from_str(ip)?,
             port,
+        })
+    }
+
+    pub fn from_addr(name: &str, addr: &str) -> anyhow::Result<Self> {
+        dbg!(name, addr);
+        let addr: SocketAddr = addr.parse()?;
+        Ok(Self {
+            name: name.to_string(),
+            ip: addr.ip().into(),     // uses your From<IpAddr> for Ip
+            port: addr.port().into(), // u16 -> i64
         })
     }
 }
@@ -119,22 +125,21 @@ impl Agent {
         Ok(())
     }
 
-    // send command
-    pub async fn send_command(&self, command: Command) {}
+    /// Open a TCP connection to the agent and write raw bytes to it.
+    /// Temporary: will be replaced by typed commands from the `protocol` crate.
+    pub async fn send(&self, msg: &[u8]) -> anyhow::Result<()> {
+        let port = u16::try_from(self.port)?;
+        let mut stream = TcpStream::connect((self.ip.0, port)).await?;
+        stream.write_all(msg).await?;
+        stream.shutdown().await?;
+        Ok(())
+    }
 
     pub async fn enable() {}
 
     pub fn id(&self) -> AgentId {
         self.id
     }
-}
-
-pub enum Command {
-    Ping,
-}
-
-pub enum Reply {
-    Pong,
 }
 
 pub async fn load_all(db: &SqlitePool) -> sqlx::Result<Vec<Agent>> {

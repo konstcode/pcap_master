@@ -12,7 +12,8 @@ pub async fn route(
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     match (req.method(), req.uri().path()) {
         (&Method::GET, "/") => Ok(controller::index(state).await),
-        (&Method::POST, "/clicked") => Ok(controller::index_clicked(state).await),
+        (&Method::POST, "/agents/send") => Ok(controller::agents::send(req, state).await),
+        (&Method::POST, "/agents/add") => Ok(controller::agents::add(req, state).await),
         _ => {
             let mut not_found = Response::new(Full::<Bytes>::new(Bytes::new()));
             *not_found.status_mut() = StatusCode::NOT_FOUND;
