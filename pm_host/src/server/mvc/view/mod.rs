@@ -1,8 +1,9 @@
 use chrono::Utc;
 use maud::{DOCTYPE, Markup, html}; // or chrono::Local
 
-pub fn hello_world() -> Markup {
-    let name = "Lyra";
+use super::model::agents::Agent;
+
+pub fn hello_world(agents: &[Agent]) -> Markup {
     html! {
         (DOCTYPE)
             html {
@@ -13,28 +14,35 @@ pub fn hello_world() -> Markup {
                 }
                 body {
                     main class="container" {
-                        button hx-post="/clicked" hx-target="#parent-div" hx-swap="outerHTML" {
-                            "Click Me"
-                        }
-                        #parent-div { "I am parent div" }
-                        p { "Hi, " (name) "!" }
-                        form hx-post="/store" {
-                            input id="title" name="title" type="text" hx-post="/validate" hx-trigger="change";
-                            button type="submit" {
-                                "Submit"
+                        form hx-post="/agents/send" hx-target="#send-result" hx-swap="innerHTML" {
+                            select name="agent_id" {
+                                @for agent in agents {
+                                    option value=(agent.id().0) {
+                                        (agent.name) " (" (agent.ip) ":" (agent.port) ")"
+                                    }
+                                }
                             }
+                            input name="message" type="text" placeholder="Message to agent";
+                            button type="submit" { "Send" }
                         }
+                        #send-result {}
+                        input #new_name name="new_name" type="text" placeholder="Name of new agent";
+                        input #new_ip_port name="new_ip_port" type="text" placeholder="IP:port of new agent";
+                        button hx-post="agents/add" hx-include="#new_name, #new_ip_port" hx-target="#notify" hx-swap="innerHTML" {
+                            "Add"
+                        }
+                        #notify {}
                     }
                 }
             }
     }
 }
 
-pub fn clicked() -> Markup {
-    let now = Utc::now();
+pub fn send_result(result: anyhow::Result<String>) -> Markup {
     html! {
-        #parent-div {
-            "This text was updated at " (now.format("%Y-%m-%d %H:%M:%S"))
+        @match result {
+            Ok(msg) => p { (msg) },
+            Err(err) => p style="color: var(--pico-del-color)" { "Error: " (err) },
         }
     }
 }
