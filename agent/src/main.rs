@@ -1,36 +1,14 @@
-use std::error::Error;
-use tokio::io::{self, AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
-async fn main() {
-    let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
-    loop {
-        let Ok((socket, _)) = listener.accept().await else {
-            eprintln!("Failed to accept client");
-            continue;
-        };
+async fn main() -> anyhow::Result<()> {
+    // Log level is controlled by RUST_LOG (e.g. RUST_LOG=debug), defaulting to "info".
+    // To log to a file later, swap the writer for a tracing_appender non-blocking writer.
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_writer(std::io::stdout)
+        .init();
 
-        tokio::spawn(async move {
-            process(socket).await.expect("Failed to handle connection");
-        });
-    }
-}
-
-async fn process(mut stream: TcpStream) -> Result<(), Box<dyn Error>> {
-    stream.readable().await?;
-
-    let mut buf = vec![0; 128];
-
-    loop {
-        let n = stream.read(&mut buf).await?;
-
-        if n == 0 {
-            break;
-        }
-        let string = String::from_utf8(buf[..n].to_vec()).unwrap();
-        println!("GOT {}", string);
-    }
-
+    pm_agent::start().await?;
     Ok(())
 }
