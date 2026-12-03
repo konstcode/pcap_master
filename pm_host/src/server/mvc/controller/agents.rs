@@ -37,10 +37,12 @@ async fn try_send(req: Request<body::Incoming>, state: &State) -> anyhow::Result
         .await
         .ok_or_else(|| anyhow::anyhow!("unknown agent {}", agent_id.0))?;
 
-    agent.send(message.as_bytes()).await?;
+    let reply = agent
+        .request(protocol::Command::Echo { text: message })
+        .await?;
     Ok(format!(
-        "Sent {:?} to {} ({}:{})",
-        message, agent.name, agent.ip, agent.port
+        "{} ({}:{}) replied: {:?}",
+        agent.name, agent.ip, agent.port, reply
     ))
 }
 

@@ -76,7 +76,10 @@ pub async fn run(
                     // TODO: signal the capture thread to stop and wait for it to flush.
                     info!(id, "capture stopped");
                     events
-                        .send(CaptureEvent::FileClosed { id, path: status.path })
+                        .send(CaptureEvent::FileClosed {
+                            id,
+                            path: status.path,
+                        })
                         .await?;
                     let _ = reply.send(Ok(()));
                 }

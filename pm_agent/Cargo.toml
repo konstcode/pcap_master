@@ -8,3 +8,4 @@ tokio = { workspace = true, features = ["full"] }
 clap = { workspace = true, features = ["derive"]}
 anyhow = { workspace = true }
 tracing = { workspace = true }
+protocol.workspace = true

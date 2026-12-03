@@ -5,7 +5,8 @@ use sqlx::{
     sqlite::{SqlitePool, SqliteRow, SqliteTypeInfo, SqliteValueRef},
 };
 use std::{fmt, net::IpAddr, net::SocketAddr, str::FromStr};
-use tokio::{io::AsyncWriteExt, net::TcpStream};
+use protocol::{Command, Message, Reply, Request};
+use tokio::net::TcpStream;
 
 #[derive(sqlx::Type, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[sqlx(transparent)]
@@ -125,14 +126,20 @@ impl Agent {
         Ok(())
     }
 
-    /// Open a TCP connection to the agent and write raw bytes to it.
-    /// Temporary: will be replaced by typed commands from the `protocol` crate.
-    pub async fn send(&self, msg: &[u8]) -> anyhow::Result<()> {
+    /// Connect to the agent, send one command and wait for its reply.
+    /// One connection per request for now; a persistent connection comes with dial-out.
+    pub async fn request(&self, command: Command) -> anyhow::Result<Reply> {
         let port = u16::try_from(self.port)?;
         let mut stream = TcpStream::connect((self.ip.0, port)).await?;
-        stream.write_all(msg).await?;
-        stream.shutdown().await?;
-        Ok(())
+        protocol::handshake(&mut stream).await?;
+
+        let id = 1;
+        protocol::write_message(&mut stream, &Message::Request(Request { id, command })).await?;
+        match protocol::read_message(&mut stream).await? {
+            Some(Message::Response(resp)) if resp.id == id => Ok(resp.result?),
+            Some(other) => anyhow::bail!("unexpected message from agent: {other:?}"),
+            None => anyhow::bail!("agent closed the connection without replying"),
+        }
     }
 
     pub async fn enable() {}

@@ -10,9 +10,13 @@ http-body-util = "*"
 bytes = "1"
 pm_host = { path = "pm_host" }
 pm_agent = { path = "pm_agent" }
+protocol = { path = "protocol" }
 chrono = "0.4"
 anyhow = "1.0"
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
 clap = { version = "4.6.10", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+thiserror = "2"
