@@ -1,0 +1,219 @@
+DEMO-MD: Demo Equity Market Data Feed, version 1
+=================================================
+
+A made-up exchange market data feed used for integration tests of pcap_master.
+It is NOT modelled on any real exchange specification. It is designed to
+exercise capture, indexing and parsing with realistic features:
+
+  - several message types of different fixed sizes, plus one variable-size type;
+  - several messages packed into one UDP datagram;
+  - a sequence number per message, so gaps can be detected;
+  - an instrument id in most messages, so captures can be indexed by instrument.
+
+
+1. Transport
+------------
+
+  UDP multicast over IPv4 / Ethernet.
+
+    Source       10.0.0.1:40000
+    Destination  239.1.1.1:30001   (MAC 01:00:5e:01:01:01)
+
+  One UDP datagram = one Packet Header followed by `msg_count` messages.
+  Maximum datagram payload: 1400 bytes.
+
+
+2. Encoding rules
+-----------------
+
+  - All integers are big-endian (network byte order).
+  - uN / iN     : unsigned / signed integer of N bits.
+  - char[N]     : ASCII text, left-aligned, padded with spaces (0x20) on the right.
+  - char        : a single ASCII character (1 byte).
+  - Timestamp   : u64, nanoseconds since 1970-01-01T00:00:00Z.
+  - Price       : i64, fixed point with 4 implied decimals.
+                  Example: 71500.0000 is sent as 715000000.
+  - Quantity    : u32, number of shares.
+
+
+3. Packet Header (16 bytes)
+---------------------------
+
+  Offset  Len  Type   Field        Description
+  ------  ---  -----  -----------  -------------------------------------------------
+       0    4  u32    session_id   Trading session id, constant for one day.
+       4    8  u64    sequence     Sequence number of the FIRST message in the packet.
+                                   Message k in the packet has sequence + k.
+      12    2  u16    msg_count    Number of messages in the packet (0 = heartbeat-less
+                                   keep-alive, not used in this feed).
+      14    2  u16    packet_len   Total UDP payload length in bytes, header included.
+
+
+4. Message Header (4 bytes, at the start of every message)
+----------------------------------------------------------
+
+  Offset  Len  Type   Field        Description
+  ------  ---  -----  -----------  -------------------------------------------------
+       0    2  u16    msg_len      Total message length in bytes, header included.
+       2    1  char   msg_type     Message type, see section 5.
+       3    1  u8     version      Message layout version, currently 1.
+
+  A receiver that does not know a msg_type must skip it using msg_len.
+
+  Offsets in section 5 are from the start of the message (header included).
+  Every message body starts with `timestamp` at offset 4.
+
+
+5. Messages
+-----------
+
+  Summary
+
+    Type  Name                  Size (bytes)
+    ----  --------------------  -------------------------
+    'H'   Heartbeat              12
+    'S'   SystemEvent            13
+    'T'   TradingStatus          21
+    'X'   OrderCancel            28
+    'A'   AddOrder               37
+    'Q'   BestBidOffer           40
+    'U'   OrderReplace           44
+    'E'   Trade                  53
+    'R'   InstrumentDirectory    96
+    'D'   DepthSnapshot          17 + 24 * level_count  (max 10 levels = 257)
+
+
+5.1 'H' Heartbeat (12 bytes)
+    Sent every second when there is no other traffic.
+
+     0   4  header
+     4   8  u64      timestamp
+
+
+5.2 'S' SystemEvent (13 bytes)
+
+     0   4  header
+     4   8  u64      timestamp
+    12   1  char     event_code   'O' start of day (feed open)
+                                  'S' market open (continuous trading starts)
+                                  'M' market close (continuous trading ends)
+                                  'C' end of day (no more messages)
+
+
+5.3 'T' TradingStatus (21 bytes)
+
+     0   4  header
+     4   8  u64      timestamp
+    12   4  u32      instrument_id
+    16   1  char     status       'T' trading, 'H' halted, 'P' paused, 'C' closed
+    17   4  char[4]  reason       Free code, e.g. "VOL " (volatility), "NEWS", "    "
+
+
+5.4 'X' OrderCancel (28 bytes)
+    Reduces or removes a visible order.
+
+     0   4  header
+     4   8  u64      timestamp
+    12   4  u32      instrument_id
+    16   8  u64      order_id
+    24   4  u32      cancelled_qty   Quantity removed. If it equals the remaining
+                                     quantity, the order is gone.
+
+
+5.5 'A' AddOrder (37 bytes)
+
+     0   4  header
+     4   8  u64      timestamp
+    12   4  u32      instrument_id
+    16   8  u64      order_id
+    24   1  char     side          'B' buy, 'S' sell
+    25   4  u32      quantity
+    29   8  i64      price
+
+
+5.6 'Q' BestBidOffer (40 bytes)
+    Top of book after any change.
+
+     0   4  header
+     4   8  u64      timestamp
+    12   4  u32      instrument_id
+    16   8  i64      bid_price     0 if no bid
+    24   4  u32      bid_qty
+    28   8  i64      ask_price     0 if no ask
+    36   4  u32      ask_qty
+
+
+5.7 'U' OrderReplace (44 bytes)
+    Replaces an order; the original order is removed.
+
+     0   4  header
+     4   8  u64      timestamp
+    12   4  u32      instrument_id
+    16   8  u64      orig_order_id
+    24   8  u64      new_order_id
+    32   4  u32      quantity
+    36   8  i64      price
+
+
+5.8 'E' Trade (53 bytes)
+
+     0   4  header
+     4   8  u64      timestamp
+    12   4  u32      instrument_id
+    16   8  u64      trade_id
+    24   8  u64      buy_order_id
+    32   8  u64      sell_order_id
+    40   4  u32      quantity
+    44   8  i64      price
+    52   1  char     aggressor     'B' buyer initiated, 'S' seller initiated
+
+    A trade reduces the quantity of the resting order by `quantity` (it is
+    removed when nothing is left). The incoming (aggressor) order is not
+    announced with AddOrder; if part of it is left unfilled, that remainder
+    is announced with an AddOrder right after the trades.
+
+
+5.9 'R' InstrumentDirectory (96 bytes)
+    Sent at start of day for every tradable instrument.
+
+     0   4  header
+     4   8  u64       timestamp
+    12   4  u32       instrument_id
+    16  12  char[12]  symbol
+    28  12  char[12]  isin
+    40  40  char[40]  name
+    80   3  char[3]   currency      e.g. "KRW", "USD"
+    83   4  u32       lot_size
+    87   8  i64       tick_size     Price, 4 implied decimals
+    95   1  u8        segment       1 main board, 2 growth board, 3 ETF
+
+
+5.10 'D' DepthSnapshot (variable: 17 + 24 * level_count bytes)
+    Top N price levels of the book.
+
+     0   4  header
+     4   8  u64      timestamp
+    12   4  u32      instrument_id
+    16   1  u8       level_count   1..10
+    17      repeated level_count times, best level first (24 bytes each):
+             +0   8  i64   bid_price
+             +8   4  u32   bid_qty
+            +12   8  i64   ask_price
+            +20   4  u32   ask_qty
+
+
+6. Test data in this folder
+---------------------------
+
+  Generated by `python3 demofeed.py generate` (deterministic, same output each run):
+
+    pcaps/01_heartbeat.pcap ... pcaps/10_depth_snapshot.pcap
+        One file per message type, 3 packets with one message each.
+    pcaps/session.pcap
+        A short trading day for 3 instruments: start of day, directory,
+        market open, orders, replaces, cancels, trades, top of book, depth,
+        a halt and resume, heartbeats, market close, end of day.
+        Several messages are packed per packet.
+
+  `python3 demofeed.py dump <file.pcap>` decodes a capture and prints every
+  message; use it as the reference to check the Rust parsers against.
