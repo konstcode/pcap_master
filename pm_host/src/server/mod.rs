@@ -77,14 +77,40 @@ impl State {
     }
 
     /// Get agent by AgentId from State store
-    /// The returned guard holds the read lock, so drop it before anything that needs `write`.
-    pub async fn get_agent(&self, agent_id: AgentId) -> Option<RwLockReadGuard<'_, Agent>> {
+    /// Returns a copy, so the lock is not held while the caller talks to the agent.
+    pub async fn get_agent(&self, agent_id: AgentId) -> Option<Agent> {
         let agents = self.agents.read().await;
-        RwLockReadGuard::try_map(agents, |agents| agents.iter().find(|a| a.id() == agent_id)).ok()
+        agents.iter().find(|a| a.id() == agent_id).cloned()
     }
 
     /// Add an agent to the in-memory store (it must already be in the DB)
     pub async fn add_agent(&self, agent: Agent) {
         self.agents.write().await.push(agent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::mvc::agents::AgentNew;
+    use super::*;
+
+    /// A looked-up agent must not block adding another one.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn get_agent_releases_the_lock(db: SqlitePool) -> anyhow::Result<()> {
+        let first = Agent::new(&db, AgentNew::new("a", "127.0.0.1", 1)?).await?;
+        let second = Agent::new(&db, AgentNew::new("b", "127.0.0.1", 2)?).await?;
+        let id = first.id();
+        let state = State {
+            db,
+            agents: RwLock::new(vec![first]),
+        };
+
+        let in_use = state.get_agent(id).await.expect("known agent");
+        tokio::time::timeout(Duration::from_secs(5), state.add_agent(second)).await?;
+        assert_eq!(in_use.name, "a");
+        assert_eq!(state.agents().await.len(), 2);
+        Ok(())
     }
 }

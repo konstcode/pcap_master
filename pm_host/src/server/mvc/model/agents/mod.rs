@@ -4,9 +4,12 @@ use sqlx::{
     error::BoxDynError,
     sqlite::{SqlitePool, SqliteRow, SqliteTypeInfo, SqliteValueRef},
 };
-use std::{fmt, net::IpAddr, net::SocketAddr, str::FromStr};
+use std::{fmt, net::IpAddr, net::SocketAddr, str::FromStr, time::Duration};
 use protocol::{Command, Message, Reply, Request};
 use tokio::net::TcpStream;
+
+/// Longest wait for an agent to connect and reply to one command.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(sqlx::Type, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[sqlx(transparent)]
@@ -15,7 +18,7 @@ pub struct AgentId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ip(IpAddr);
 
-#[derive(sqlx::Type, Debug, PartialEq, Eq)]
+#[derive(sqlx::Type, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentStatus {
     Active,
     Disabled,
@@ -23,7 +26,7 @@ pub enum AgentStatus {
 }
 
 /// Store Agent info, same attributes as in DB table
-#[derive(PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Agent {
     id: AgentId,
     pub name: String,
@@ -128,7 +131,18 @@ impl Agent {
 
     /// Connect to the agent, send one command and wait for its reply.
     /// One connection per request for now; a persistent connection comes with dial-out.
+    /// Fails if the agent takes longer than [`REQUEST_TIMEOUT`].
     pub async fn request(&self, command: Command) -> anyhow::Result<Reply> {
+        self.request_within(REQUEST_TIMEOUT, command).await
+    }
+
+    async fn request_within(&self, limit: Duration, command: Command) -> anyhow::Result<Reply> {
+        tokio::time::timeout(limit, self.exchange(command))
+            .await
+            .map_err(|_| anyhow::anyhow!("agent did not reply within {limit:?}"))?
+    }
+
+    async fn exchange(&self, command: Command) -> anyhow::Result<Reply> {
         let port = u16::try_from(self.port)?;
         let mut stream = TcpStream::connect((self.ip.0, port)).await?;
         protocol::handshake(&mut stream).await?;
@@ -237,6 +251,27 @@ mod tests {
         assert_eq!(all[1].id, agent2.id);
         assert_eq!(all[0].name, "edge-1");
         assert_eq!(all[0].status, AgentStatus::New); // the DEFAULT 'New' took effect
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn silent_agent_times_out() -> anyhow::Result<()> {
+        // Connections succeed, but nobody ever answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let agent = Agent {
+            id: AgentId(1),
+            name: "silent".into(),
+            ip: addr.ip().into(),
+            port: addr.port().into(),
+            status: AgentStatus::New,
+            created: String::new(),
+        };
+        let request = agent.request_within(Duration::from_millis(100), Command::Ping);
+        let err = tokio::time::timeout(Duration::from_secs(5), request)
+            .await?
+            .unwrap_err();
+        assert!(err.to_string().contains("did not reply"), "{err}");
         Ok(())
     }
 

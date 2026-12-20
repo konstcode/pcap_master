@@ -59,11 +59,11 @@ where
     R: AsyncRead + Unpin,
 {
     let mut len_buf = [0u8; 4];
-    match r.read_exact(&mut len_buf).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e.into()),
+    // Only an end before the first byte is a clean close.
+    if r.read(&mut len_buf[..1]).await? == 0 {
+        return Ok(None);
     }
+    r.read_exact(&mut len_buf[1..]).await?;
     let len = u32::from_be_bytes(len_buf);
     if len > MAX_FRAME_LEN {
         return Err(CodecError::FrameTooLarge(len as usize));
@@ -147,6 +147,21 @@ mod tests {
             assert_eq!(read_message(&mut b).await.unwrap(), Some(msg));
         }
         assert_eq!(read_message(&mut b).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn close_inside_a_frame_is_an_error() {
+        let mut frame = Vec::new();
+        write_message(&mut frame, &samples()[1]).await.unwrap();
+        for len in 1..frame.len() {
+            assert!(
+                matches!(
+                    read_message(&mut &frame[..len]).await,
+                    Err(CodecError::Io(_))
+                ),
+                "{len}"
+            );
+        }
     }
 
     #[tokio::test]
