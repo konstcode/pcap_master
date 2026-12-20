@@ -146,7 +146,15 @@ choice is only whether it *processes and stores* the stream or merely *relays* i
 
 ## Status
 
-Early / experimental. The workspace currently has `pm_host`, `pm_agent`, and `host`
-(renamed from `router`); the crates hold skeleton networking code. The `agent`,
-`protocol`, `parsers`, and `model` crates and the module layout above are the **target**,
-not the current state.
+Early / experimental. The module layout above is the **target**, not the current state.
+What exists today:
+
+- `pm_host` and `pm_agent` are libraries with thin `host` and `agent` binaries (the target
+  has the names the other way round). Capture and indexing in the agent are stubs.
+- `protocol` has the host ⇆ agent messages and codec.
+- `model` has the protocol definition types, loaded from TOML.
+- `parsers` reads classic pcap files and applies a definition to UDP payloads. It does not
+  build indexes yet, and the agent does not use it yet.
+
+`testdata/demo_feed` has a made-up protocol with a definition (`demo_md.toml`) and captures
+for tests.

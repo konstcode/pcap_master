@@ -1,0 +1,140 @@
+# DEMO-MD version 1, written from PROTOCOL.txt. Format: see model/src/definition.rs.
+
+name = "DEMO-MD"
+version = 1
+byte_order = "big"
+
+[packet_header]
+sequence = "sequence"
+message_count = "msg_count"
+packet_length = "packet_len"
+fields = [
+    { name = "session_id", type = "u32" },
+    { name = "sequence", type = "u64" },
+    { name = "msg_count", type = "u16" },
+    { name = "packet_len", type = "u16" },
+]
+
+[message_header]
+length = "msg_len"
+type = "msg_type"
+fields = [
+    { name = "msg_len", type = "u16" },
+    { name = "msg_type", type = "char" },
+    { name = "version", type = "u8" },
+]
+
+[[messages]]
+type = "H"
+name = "Heartbeat"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+]
+
+[[messages]]
+type = "S"
+name = "SystemEvent"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "event_code", type = "char" },
+]
+
+[[messages]]
+type = "T"
+name = "TradingStatus"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "status", type = "char" },
+    { name = "reason", type = "char[4]" },
+]
+
+[[messages]]
+type = "X"
+name = "OrderCancel"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "order_id", type = "u64" },
+    { name = "cancelled_qty", type = "u32" },
+]
+
+[[messages]]
+type = "A"
+name = "AddOrder"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "order_id", type = "u64" },
+    { name = "side", type = "char" },
+    { name = "quantity", type = "u32" },
+    { name = "price", type = "decimal(i64,4)" },
+]
+
+[[messages]]
+type = "Q"
+name = "BestBidOffer"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "bid_price", type = "decimal(i64,4)" },
+    { name = "bid_qty", type = "u32" },
+    { name = "ask_price", type = "decimal(i64,4)" },
+    { name = "ask_qty", type = "u32" },
+]
+
+[[messages]]
+type = "U"
+name = "OrderReplace"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "orig_order_id", type = "u64" },
+    { name = "new_order_id", type = "u64" },
+    { name = "quantity", type = "u32" },
+    { name = "price", type = "decimal(i64,4)" },
+]
+
+[[messages]]
+type = "E"
+name = "Trade"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "trade_id", type = "u64" },
+    { name = "buy_order_id", type = "u64" },
+    { name = "sell_order_id", type = "u64" },
+    { name = "quantity", type = "u32" },
+    { name = "price", type = "decimal(i64,4)" },
+    { name = "aggressor", type = "char" },
+]
+
+[[messages]]
+type = "R"
+name = "InstrumentDirectory"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "symbol", type = "char[12]" },
+    { name = "isin", type = "char[12]" },
+    { name = "name", type = "char[40]" },
+    { name = "currency", type = "char[3]" },
+    { name = "lot_size", type = "u32" },
+    { name = "tick_size", type = "decimal(i64,4)" },
+    { name = "segment", type = "u8" },
+]
+
+[[messages]]
+type = "D"
+name = "DepthSnapshot"
+fields = [
+    { name = "timestamp", type = "timestamp_ns" },
+    { name = "instrument_id", type = "u32" },
+    { name = "level_count", type = "u8" },
+    { name = "levels", type = "group", count = "level_count", fields = [
+        { name = "bid_price", type = "decimal(i64,4)" },
+        { name = "bid_qty", type = "u32" },
+        { name = "ask_price", type = "decimal(i64,4)" },
+        { name = "ask_qty", type = "u32" },
+    ] },
+]

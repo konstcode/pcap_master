@@ -217,3 +217,5 @@ exercise capture, indexing and parsing with realistic features:
 
   `python3 demofeed.py dump <file.pcap>` decodes a capture and prints every
   message; use it as the reference to check the Rust parsers against.
+
+  `demo_md.toml` is this document as a pcap_master protocol definition.

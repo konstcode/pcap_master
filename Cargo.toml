@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["agent","pm_host", "host", "protocol", "pm_agent"]
+members = ["agent","pm_host", "host", "protocol", "pm_agent", "model", "parsers"]
 
 [workspace.dependencies]
 tokio = { version = "1.52.3", features = ["full"] }
@@ -11,6 +11,8 @@ bytes = "1"
 pm_host = { path = "pm_host" }
 pm_agent = { path = "pm_agent" }
 protocol = { path = "protocol" }
+model = { path = "model" }
+parsers = { path = "parsers" }
 chrono = "0.4"
 anyhow = "1.0"
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
@@ -20,3 +22,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
 thiserror = "2"
+toml = "1"
