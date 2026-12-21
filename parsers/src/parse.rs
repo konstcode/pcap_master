@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use model::{ByteOrder, DefError, Field, FieldKind, IntType, MessageDef, ProtocolDef, ScalarType};
+use model::{
+    ByteOrder, DefError, Field, FieldKind, IntType, MessageDef, ProtocolDef, ScalarType,
+    ScalarValue,
+};
 use thiserror::Error;
 
 /// Offsets are from the start of the payload.
@@ -28,18 +31,7 @@ pub enum ParseError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value<'d> {
-    UInt(u64),
-    Int(i64),
-    Char(char),
-    /// Trailing spaces removed.
-    Text(String),
-    /// `mantissa / 10^scale`.
-    Decimal {
-        mantissa: i128,
-        scale: u8,
-    },
-    /// Nanoseconds since the Unix epoch.
-    TimestampNs(u64),
+    Scalar(ScalarValue),
     Group(Vec<Fields<'d>>),
 }
 
@@ -56,6 +48,10 @@ pub struct Record<'d> {
     pub sequence: Option<u64>,
     pub header: Fields<'d>,
     pub fields: Fields<'d>,
+    /// Where the message starts in the parsed payload.
+    pub offset: usize,
+    /// Message length in bytes, header included.
+    pub length: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +133,24 @@ impl<'d> Parser<'d> {
         }
     }
 
+    /// Parse a single message without a packet header, e.g. one cut out of a capture.
+    pub fn parse_message(
+        &self,
+        message: &[u8],
+        sequence: Option<u64>,
+    ) -> Result<Record<'d>, ParseError> {
+        let mut cursor = Cursor {
+            data: message,
+            pos: 0,
+            order: self.def.byte_order,
+        };
+        let record = self.record(&mut cursor, sequence)?;
+        match message.len() - cursor.pos {
+            0 => Ok(record),
+            left => Err(ParseError::TrailingBytes(left)),
+        }
+    }
+
     /// Parse the message at the cursor and move past it.
     fn record(
         &self,
@@ -182,6 +196,8 @@ impl<'d> Parser<'d> {
             sequence,
             header,
             fields,
+            offset: start,
+            length: end - start,
         })
     }
 }
@@ -197,7 +213,7 @@ impl Cursor<'_> {
         let mut out = Fields(Vec::with_capacity(defs.len()));
         for def in defs {
             let value = match &def.kind {
-                FieldKind::Scalar(ty) => self.scalar(&def.name, *ty)?,
+                FieldKind::Scalar(ty) => Value::Scalar(self.scalar(&def.name, *ty)?),
                 FieldKind::Group { count, fields } => {
                     // Not pre-allocated: the count comes from untrusted data.
                     let mut items = Vec::new();
@@ -212,7 +228,7 @@ impl Cursor<'_> {
         Ok(out)
     }
 
-    fn scalar(&mut self, name: &str, ty: ScalarType) -> Result<Value<'static>, ParseError> {
+    fn scalar(&mut self, name: &str, ty: ScalarType) -> Result<ScalarValue, ParseError> {
         let bytes = self
             .data
             .get(self.pos..self.pos + ty.size())
@@ -223,18 +239,18 @@ impl Cursor<'_> {
         self.pos += ty.size();
 
         Ok(match ty {
-            ScalarType::Int(int) if int.is_signed() => Value::Int(signed(bytes, self.order)),
-            ScalarType::Int(_) => Value::UInt(unsigned(bytes, self.order)),
+            ScalarType::Int(int) if int.is_signed() => ScalarValue::Int(signed(bytes, self.order)),
+            ScalarType::Int(_) => ScalarValue::UInt(unsigned(bytes, self.order)),
             // Bytes above 0x7f are shown as Latin-1.
-            ScalarType::Char => Value::Char(char::from(bytes[0])),
+            ScalarType::Char => ScalarValue::Char(char::from(bytes[0])),
             ScalarType::Text(_) => {
-                Value::Text(String::from_utf8_lossy(bytes).trim_end_matches(' ').into())
+                ScalarValue::Text(String::from_utf8_lossy(bytes).trim_end_matches(' ').into())
             }
-            ScalarType::Decimal { repr, scale } => Value::Decimal {
+            ScalarType::Decimal { repr, scale } => ScalarValue::Decimal {
                 mantissa: decimal_mantissa(repr, bytes, self.order),
                 scale,
             },
-            ScalarType::TimestampNs => Value::TimestampNs(unsigned(bytes, self.order)),
+            ScalarType::TimestampNs => ScalarValue::TimestampNs(unsigned(bytes, self.order)),
         })
     }
 }
@@ -282,7 +298,7 @@ impl<'d> Fields<'d> {
 
     fn uint(&self, name: &str) -> Option<u64> {
         match self.get(name) {
-            Some(Value::UInt(v)) => Some(*v),
+            Some(Value::Scalar(ScalarValue::UInt(v))) => Some(*v),
             _ => None,
         }
     }
@@ -291,19 +307,7 @@ impl<'d> Fields<'d> {
 impl fmt::Display for Value<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Value::UInt(v) | Value::TimestampNs(v) => write!(f, "{v}"),
-            Value::Int(v) => write!(f, "{v}"),
-            Value::Char(c) => write!(f, "{c}"),
-            Value::Text(s) => f.write_str(s),
-            Value::Decimal { mantissa, scale: 0 } => write!(f, "{mantissa}"),
-            Value::Decimal { mantissa, scale } => {
-                let scale = usize::from(*scale);
-                // At least one digit before the point.
-                let digits = format!("{:0>1$}", mantissa.unsigned_abs(), scale + 1);
-                let (whole, fraction) = digits.split_at(digits.len() - scale);
-                let sign = if *mantissa < 0 { "-" } else { "" };
-                write!(f, "{sign}{whole}.{fraction}")
-            }
+            Value::Scalar(v) => v.fmt(f),
             Value::Group(items) => {
                 f.write_str("[")?;
                 for (i, item) in items.iter().enumerate() {
@@ -363,14 +367,5 @@ mod tests {
         assert_eq!(unknown.name, None);
         assert_eq!(unknown.header.to_string(), "kind=9 len=4");
         assert!(unknown.fields.is_empty());
-    }
-
-    #[test]
-    fn decimals() {
-        let show = |mantissa, scale| Value::Decimal { mantissa, scale }.to_string();
-        assert_eq!(show(715_000_000, 4), "71500.0000");
-        assert_eq!(show(-5, 4), "-0.0005");
-        assert_eq!(show(0, 2), "0.00");
-        assert_eq!(show(42, 0), "42");
     }
 }

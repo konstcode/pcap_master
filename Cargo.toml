@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["agent","pm_host", "host", "protocol", "pm_agent", "model", "parsers"]
+members = ["agent","pm_host", "host", "protocol", "pm_agent", "model", "parsers", "index"]
 
 [workspace.dependencies]
 tokio = { version = "1.52.3", features = ["full"] }
@@ -13,6 +13,7 @@ pm_agent = { path = "pm_agent" }
 protocol = { path = "protocol" }
 model = { path = "model" }
 parsers = { path = "parsers" }
+index = { path = "index" }
 chrono = "0.4"
 anyhow = "1.0"
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }

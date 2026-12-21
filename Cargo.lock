@@ -946,6 +946,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "index"
+version = "0.1.0"
+dependencies = [
+ "model",
+ "parsers",
+ "postcard",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1187,7 +1198,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "index",
+ "model",
+ "parsers",
+ "postcard",
  "protocol",
+ "serde",
  "tokio",
  "tracing",
 ]

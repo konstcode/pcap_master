@@ -1,34 +1,71 @@
-//! Indexing: turns closed pcap files into indexes stored on disk, and answers queries.
+//! Indexing: turns closed pcap files into indexes stored on disk, answers queries and
+//! fetches indexed messages.
 //!
-//! Protocol parsing itself belongs to the `parsers` crate; this module drives it and
-//! owns where/when indexes are built and stored.
+//! Capture files are internal to the agent: queries cover all closed captures, and the
+//! host only sees opaque [`Cursor`]s and [`MessageRef`]s. The index format and the parsing
+//! belong to the `index` crate; this module decides when indexes are built and where they
+//! are stored. Commands and events are handled one at a time, so a long build delays the
+//! queries behind it.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::fs::File;
+use std::sync::Arc;
 
+use ::index::{BuildSummary, FileQuery, IndexError, IndexFile};
+use anyhow::Context;
+use model::{Cursor, IndexEntry, IndexPage, IndexQuery, IndexTemplate, MessageRef, ProtocolDef};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
-use tracing::{debug, info};
+use tracing::{debug, error, info, warn};
 
-use crate::capture::CaptureEvent;
+use crate::capture::{CaptureEvent, CaptureId};
 use crate::storage::Storage;
 
-/// Placeholder index hit until the index format is defined.
-#[derive(Debug, Clone)]
-pub struct IndexEntry {
-    pub capture: PathBuf,
+/// Longest message [`IndexCmd::Fetch`] reads; a larger length comes from a forged reference.
+const MAX_MESSAGE_LEN: u32 = 65_536;
+
+/// What to index. One is active per agent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexConfig {
+    pub definition: ProtocolDef,
+    pub template: IndexTemplate,
 }
 
 /// Commands sent to the index task (usually from `control`).
 #[derive(Debug)]
 pub enum IndexCmd {
-    /// (Re)build the index for a given pcap file.
-    Reindex {
-        path: PathBuf,
+    /// Set the active configuration. Existing indexes are rebuilt when they are next queried.
+    /// Kept in memory only, so the host has to send it again after an agent restart.
+    Configure {
+        config: Box<IndexConfig>,
         reply: oneshot::Sender<anyhow::Result<()>>,
     },
+    /// Query all closed captures, oldest first. Indexes that are missing or were built with
+    /// another configuration are built first.
     Query {
-        filter: String,
-        reply: oneshot::Sender<anyhow::Result<Vec<IndexEntry>>>,
+        query: IndexQuery,
+        reply: oneshot::Sender<anyhow::Result<IndexPage>>,
     },
+    /// Read the bytes of indexed messages, in the order asked.
+    Fetch {
+        messages: Vec<MessageRef>,
+        reply: oneshot::Sender<anyhow::Result<Vec<Vec<u8>>>>,
+    },
+}
+
+/// What a [`Cursor`] holds.
+#[derive(Serialize, Deserialize)]
+struct CursorData {
+    capture: CaptureId,
+    entry: u64,
+}
+
+/// What a [`MessageRef`] holds.
+#[derive(Serialize, Deserialize)]
+struct MessageData {
+    capture: CaptureId,
+    position: u64,
+    length: u32,
 }
 
 /// Runs until both input channels are closed.
@@ -37,26 +74,44 @@ pub async fn run(
     mut events: mpsc::Receiver<CaptureEvent>,
     mut cmds: mpsc::Receiver<IndexCmd>,
 ) -> anyhow::Result<()> {
+    let mut indexer = Indexer {
+        storage,
+        config: None,
+        recording: HashSet::new(),
+    };
     let mut events_open = true;
     let mut cmds_open = true;
 
     while events_open || cmds_open {
         tokio::select! {
+            // Events first: capture announces a file before it answers the command that
+            // opened it, so a later query never sees a file that is still being recorded.
+            biased;
             ev = events.recv(), if events_open => match ev {
-                Some(CaptureEvent::FileClosed { id, path }) => {
+                Some(CaptureEvent::FileOpened { id }) => {
+                    indexer.recording.insert(id);
+                }
+                Some(CaptureEvent::FileClosed { id, .. }) => {
                     debug!(id, "capture file closed");
-                    index_file(&storage, &path).await?;
+                    indexer.recording.remove(&id);
+                    if indexer.config.is_none() {
+                        info!(id, "no index template set, capture not indexed yet");
+                    } else if let Err(e) = indexer.reindex(id).await {
+                        // One bad file must not stop the agent.
+                        error!(id, error = %e, "indexing failed");
+                    }
                 }
                 None => events_open = false,
             },
             cmd = cmds.recv(), if cmds_open => match cmd {
-                Some(IndexCmd::Reindex { path, reply }) => {
-                    let _ = reply.send(index_file(&storage, &path).await);
+                Some(IndexCmd::Configure { config, reply }) => {
+                    let _ = reply.send(indexer.configure(*config));
                 }
-                Some(IndexCmd::Query { filter, reply }) => {
-                    // TODO: look up stored indexes.
-                    debug!(%filter, "index query");
-                    let _ = reply.send(Ok(Vec::new()));
+                Some(IndexCmd::Query { query, reply }) => {
+                    let _ = reply.send(indexer.query(query).await);
+                }
+                Some(IndexCmd::Fetch { messages, reply }) => {
+                    let _ = reply.send(indexer.fetch(messages).await);
                 }
                 None => cmds_open = false,
             },
@@ -67,13 +122,383 @@ pub async fn run(
     Ok(())
 }
 
-async fn index_file(storage: &Storage, path: &std::path::Path) -> anyhow::Result<()> {
-    let id = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| anyhow::anyhow!("bad capture path {}", path.display()))?;
-    let out = storage.index_path(id);
-    // TODO: parse the pcap with `parsers` (on a blocking thread) and write the index to `out`.
-    info!(pcap = %path.display(), index = %out.display(), "indexing (stub)");
-    Ok(())
+struct Indexer {
+    storage: Storage,
+    config: Option<Arc<IndexConfig>>,
+    /// Captures still being written; left out of queries.
+    recording: HashSet<CaptureId>,
+}
+
+impl Indexer {
+    fn configure(&mut self, config: IndexConfig) -> anyhow::Result<()> {
+        config.definition.validate()?;
+        config.template.validate(&config.definition)?;
+        info!(protocol = %config.definition.name, "index template set");
+        self.config = Some(Arc::new(config));
+        Ok(())
+    }
+
+    async fn reindex(&self, capture: CaptureId) -> anyhow::Result<BuildSummary> {
+        let (storage, config) = (self.storage.clone(), self.active_config()?);
+        tokio::task::spawn_blocking(move || Ok(build(&storage, &config, capture)?)).await?
+    }
+
+    async fn query(&self, query: IndexQuery) -> anyhow::Result<IndexPage> {
+        let (storage, config) = (self.storage.clone(), self.active_config()?);
+        let recording = self.recording.clone();
+        tokio::task::spawn_blocking(move || query_all(&storage, &config, &recording, &query))
+            .await?
+    }
+
+    async fn fetch(&self, messages: Vec<MessageRef>) -> anyhow::Result<Vec<Vec<u8>>> {
+        let storage = self.storage.clone();
+        tokio::task::spawn_blocking(move || {
+            messages
+                .iter()
+                .map(|message| fetch_one(&storage, message))
+                .collect()
+        })
+        .await?
+    }
+
+    fn active_config(&self) -> anyhow::Result<Arc<IndexConfig>> {
+        self.config
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no index template set"))
+    }
+}
+
+/// Runs on a blocking thread.
+fn query_all(
+    storage: &Storage,
+    config: &IndexConfig,
+    recording: &HashSet<CaptureId>,
+    query: &IndexQuery,
+) -> anyhow::Result<IndexPage> {
+    let start = match &query.after {
+        Some(cursor) => postcard::from_bytes(cursor.as_bytes()).context("invalid cursor")?,
+        None => CursorData {
+            capture: 0,
+            entry: 0,
+        },
+    };
+    let captures = storage.capture_ids()?;
+    let closed = captures
+        .into_iter()
+        .filter(|id| *id >= start.capture && !recording.contains(id));
+
+    let mut page = IndexPage::default();
+    let mut remaining = query.limit;
+    for capture in closed {
+        let file_query = FileQuery {
+            from_ns: query.from_ns,
+            to_ns: query.to_ns,
+            start: if capture == start.capture {
+                start.entry
+            } else {
+                0
+            },
+            // When it reaches 0, the next capture is still searched to find out whether
+            // anything more matches.
+            limit: remaining,
+        };
+        let found = current_index(storage, config, capture).and_then(|f| f.query(&file_query));
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => {
+                // Skipping keeps one damaged capture from blocking every query.
+                warn!(capture, error = %e, "capture skipped, its index cannot be built or read");
+                continue;
+            }
+        };
+        if let Some(remaining) = &mut remaining {
+            *remaining -= found.entries.len() as u64;
+        }
+        for entry in found.entries {
+            let message = MessageData {
+                capture,
+                position: entry.position,
+                length: entry.length,
+            };
+            page.entries.push(IndexEntry {
+                timestamp_ns: entry.timestamp_ns,
+                selection: entry.selection,
+                sequence: entry.sequence,
+                values: entry.values,
+                message: MessageRef::from_bytes(postcard::to_stdvec(&message)?),
+            });
+        }
+        if let Some(entry) = found.next {
+            let next = CursorData { capture, entry };
+            page.next = Some(Cursor::from_bytes(postcard::to_stdvec(&next)?));
+            break;
+        }
+    }
+    Ok(page)
+}
+
+/// The capture's index, built first if it is missing, damaged or outdated.
+fn current_index(
+    storage: &Storage,
+    config: &IndexConfig,
+    capture: CaptureId,
+) -> Result<IndexFile, IndexError> {
+    let id = capture.to_string();
+    let path = storage.index_path(&id);
+    // A capture id can be used again after an agent restart, so the pcap may be newer.
+    let modified = |path| std::fs::metadata(path).and_then(|m| m.modified());
+    let fresh = match (modified(&storage.capture_path(&id)), modified(&path)) {
+        (Ok(pcap), Ok(index)) => pcap <= index,
+        _ => false,
+    };
+    match IndexFile::open(&path) {
+        Ok(file) if fresh && file.is_built_with(&config.definition, &config.template) => {
+            return Ok(file);
+        }
+        Err(IndexError::Io(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e.into());
+        }
+        // Missing, damaged, outdated or written by another version of the agent.
+        _ => {}
+    }
+    build(storage, config, capture)?;
+    IndexFile::open(&path)
+}
+
+/// Runs on a blocking thread.
+fn fetch_one(storage: &Storage, message: &MessageRef) -> anyhow::Result<Vec<u8>> {
+    let data: MessageData =
+        postcard::from_bytes(message.as_bytes()).context("invalid message reference")?;
+    anyhow::ensure!(data.length <= MAX_MESSAGE_LEN, "invalid message reference");
+    let entry = ::index::Entry {
+        position: data.position,
+        length: data.length,
+        // Not used by `fetch`.
+        timestamp_ns: 0,
+        selection: 0,
+        sequence: None,
+        values: Vec::new(),
+    };
+    let pcap = File::open(storage.capture_path(&data.capture.to_string()))
+        .context("the message's capture is gone")?;
+    Ok(::index::fetch(pcap, &entry)?)
+}
+
+fn build(
+    storage: &Storage,
+    config: &IndexConfig,
+    capture: CaptureId,
+) -> Result<BuildSummary, IndexError> {
+    let id = capture.to_string();
+    let summary = ::index::build_file(
+        &storage.capture_path(&id),
+        &storage.index_path(&id),
+        &config.definition,
+        &config.template,
+    )?;
+    info!(capture, ?summary, "capture indexed");
+    if summary.bad_packets > 0 || summary.damaged.is_some() {
+        warn!(capture, "some packets could not be indexed");
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use model::MessageSelection;
+    use parsers::Parser;
+
+    use super::*;
+
+    const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/demo_feed");
+
+    fn definition() -> ProtocolDef {
+        let text = std::fs::read_to_string(format!("{DEMO}/demo_md.toml")).unwrap();
+        ProtocolDef::from_toml(&text).unwrap()
+    }
+
+    fn config(message: &str) -> Box<IndexConfig> {
+        Box::new(IndexConfig {
+            definition: definition(),
+            template: IndexTemplate {
+                protocol: "DEMO-MD".into(),
+                version: 1,
+                destination: None,
+                messages: vec![MessageSelection {
+                    message: message.into(),
+                    fields: vec!["instrument_id".into()],
+                }],
+            },
+        })
+    }
+
+    struct Agent {
+        dir: PathBuf,
+        storage: Storage,
+        events: mpsc::Sender<CaptureEvent>,
+        cmds: mpsc::Sender<IndexCmd>,
+    }
+
+    impl Agent {
+        /// An index task over captures 1 to 3, each a copy of `session.pcap`.
+        async fn start(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("pm_agent_{name}_{}", std::process::id()));
+            let storage = Storage::new(&dir);
+            storage.init().await.unwrap();
+            for id in ["1", "2", "3"] {
+                std::fs::copy(
+                    format!("{DEMO}/pcaps/session.pcap"),
+                    storage.capture_path(id),
+                )
+                .unwrap();
+            }
+            let (events, events_rx) = mpsc::channel(8);
+            let (cmds, cmds_rx) = mpsc::channel(8);
+            tokio::spawn(run(storage.clone(), events_rx, cmds_rx));
+            Self {
+                dir,
+                storage,
+                events,
+                cmds,
+            }
+        }
+
+        async fn send<T>(
+            &self,
+            cmd: impl FnOnce(oneshot::Sender<anyhow::Result<T>>) -> IndexCmd,
+        ) -> anyhow::Result<T> {
+            let (reply, answer) = oneshot::channel();
+            self.cmds.send(cmd(reply)).await.unwrap();
+            answer.await.unwrap()
+        }
+
+        async fn configure(&self, message: &str) -> anyhow::Result<()> {
+            let config = config(message);
+            self.send(|reply| IndexCmd::Configure { config, reply })
+                .await
+        }
+
+        async fn query(&self, query: IndexQuery) -> anyhow::Result<IndexPage> {
+            self.send(|reply| IndexCmd::Query { query, reply }).await
+        }
+
+        async fn count(&self) -> anyhow::Result<usize> {
+            Ok(self.query(IndexQuery::default()).await?.entries.len())
+        }
+    }
+
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn queries_cover_all_closed_captures() {
+        let agent = Agent::start("index_all").await;
+        assert!(agent.count().await.is_err(), "no template yet");
+        assert!(agent.configure("Nope").await.is_err());
+        agent.configure("Trade").await.unwrap();
+
+        // Built on demand, then rebuilt because the template changed.
+        assert_eq!(agent.count().await.unwrap(), 3 * 90);
+        agent.configure("AddOrder").await.unwrap();
+        assert_eq!(agent.count().await.unwrap(), 3 * 189);
+
+        // A damaged index and a replaced capture are rebuilt; a damaged capture is skipped.
+        // Waits so the replaced capture is newer even with coarse file times.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        std::fs::copy(
+            format!("{DEMO}/pcaps/05_add_order.pcap"),
+            agent.storage.capture_path("3"),
+        )
+        .unwrap();
+        std::fs::write(agent.storage.index_path("1"), b"garbage").unwrap();
+        std::fs::write(agent.storage.capture_path("2"), b"garbage").unwrap();
+        assert_eq!(agent.count().await.unwrap(), 189 + 3);
+
+        // A capture being recorded is left out until it is closed.
+        let opened = CaptureEvent::FileOpened { id: 3 };
+        agent.events.send(opened).await.unwrap();
+        assert_eq!(agent.count().await.unwrap(), 189);
+        let closed = CaptureEvent::FileClosed {
+            id: 3,
+            path: PathBuf::new(),
+        };
+        agent.events.send(closed).await.unwrap();
+        assert_eq!(agent.count().await.unwrap(), 189 + 3);
+    }
+
+    #[tokio::test]
+    async fn pages_continue_across_captures() {
+        let agent = Agent::start("index_pages").await;
+        agent.configure("Trade").await.unwrap();
+        let all = agent.query(IndexQuery::default()).await.unwrap().entries;
+        assert_eq!(all.len(), 270);
+
+        // 90 is exactly one capture per page; 7 and 100 end pages inside a capture.
+        for limit in [7, 90, 100, 270] {
+            let mut paged = Vec::new();
+            let mut after = None;
+            loop {
+                let query = IndexQuery {
+                    after,
+                    limit: Some(limit),
+                    ..Default::default()
+                };
+                let page = agent.query(query).await.unwrap();
+                assert!(!page.entries.is_empty() && page.entries.len() as u64 <= limit);
+                paged.extend(page.entries);
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            assert_eq!(paged, all, "limit {limit}");
+        }
+
+        let bad = IndexQuery {
+            after: Some(Cursor::from_bytes(vec![0xff; 20])),
+            ..Default::default()
+        };
+        assert!(agent.query(bad).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn fetches_indexed_messages() {
+        let agent = Agent::start("index_fetch").await;
+        agent.configure("Trade").await.unwrap();
+        let entries = agent.query(IndexQuery::default()).await.unwrap().entries;
+        let messages = entries.iter().map(|e| e.message.clone()).collect();
+        let fetched = agent
+            .send(|reply| IndexCmd::Fetch { messages, reply })
+            .await
+            .unwrap();
+
+        let definition = definition();
+        let parser = Parser::new(&definition).unwrap();
+        for (entry, bytes) in entries.iter().zip(&fetched) {
+            let record = parser.parse_message(bytes, entry.sequence).unwrap();
+            assert_eq!(record.name, Some("Trade"));
+            let instrument = record.fields.get("instrument_id").unwrap();
+            assert_eq!(instrument.to_string(), entry.values[0].to_string());
+        }
+
+        // Forged references are refused.
+        let forged = MessageData {
+            capture: 1,
+            position: 0,
+            length: u32::MAX,
+        };
+        let messages = vec![MessageRef::from_bytes(
+            postcard::to_stdvec(&forged).unwrap(),
+        )];
+        let answer = agent.send(|reply| IndexCmd::Fetch { messages, reply });
+        assert!(answer.await.is_err());
+        let messages = vec![MessageRef::from_bytes(Vec::new())];
+        let answer = agent.send(|reply| IndexCmd::Fetch { messages, reply });
+        assert!(answer.await.is_err());
+    }
 }

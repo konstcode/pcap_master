@@ -44,4 +44,19 @@ impl Storage {
     pub fn index_path(&self, id: &str) -> PathBuf {
         self.index_dir().join(format!("{id}.idx"))
     }
+
+    /// Ids of the capture files, in ascending order. Other files are ignored. Blocking.
+    pub fn capture_ids(&self) -> std::io::Result<Vec<u64>> {
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(self.captures_dir())? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "pcap")
+                && let Some(id) = path.file_stem().and_then(|s| s.to_str()?.parse().ok())
+            {
+                ids.push(id);
+            }
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
 }

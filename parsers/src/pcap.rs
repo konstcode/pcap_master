@@ -28,6 +28,8 @@ pub struct CapturedPacket {
     pub timestamp_ns: u64,
     /// Length on the wire; larger than `data` if the capture cut the packet short.
     pub original_len: u32,
+    /// Where `data` starts in the pcap file.
+    pub position: u64,
     /// The Ethernet frame.
     pub data: Vec<u8>,
 }
@@ -36,6 +38,8 @@ pub struct CapturedPacket {
 /// `BufReader`.
 pub struct PcapReader<R> {
     input: R,
+    /// Bytes read so far.
+    position: u64,
     big_endian: bool,
     nanoseconds: bool,
     done: bool,
@@ -61,6 +65,7 @@ impl<R: Read> PcapReader<R> {
         }
         Ok(Self {
             input,
+            position: header.len() as u64,
             big_endian,
             nanoseconds,
             done: false,
@@ -90,9 +95,12 @@ impl<R: Read> PcapReader<R> {
                 io::ErrorKind::UnexpectedEof => PcapError::Truncated,
                 _ => PcapError::Io(e),
             })?;
+        let position = self.position + header.len() as u64;
+        self.position = position + u64::from(captured_len);
         Ok(Some(CapturedPacket {
             timestamp_ns,
             original_len: word(3),
+            position,
             data,
         }))
     }
@@ -145,6 +153,7 @@ mod tests {
             let expected = CapturedPacket {
                 timestamp_ns: ns,
                 original_len: 60,
+                position: 40,
                 data: vec![7, 8, 9],
             };
             assert_eq!(packets.unwrap(), [expected]);

@@ -26,6 +26,8 @@ pub struct UdpDatagram<'a> {
     pub source: SocketAddrV4,
     pub destination: SocketAddrV4,
     pub payload: &'a [u8],
+    /// Where the payload starts in the frame.
+    pub payload_offset: usize,
 }
 
 /// Returns `None` for frames that are not UDP over IPv4. Checksums are not verified.
@@ -64,6 +66,7 @@ pub fn udp_datagram(frame: &[u8]) -> Result<Option<UdpDatagram<'_>>, NetError> {
         source: SocketAddrV4::new(address(12), be16(udp, 0)?),
         destination: SocketAddrV4::new(address(16), be16(udp, 2)?),
         payload: &udp[UDP_HEADER..udp_len],
+        payload_offset: ETHERNET_HEADER + header_len + UDP_HEADER,
     }))
 }
 
@@ -96,6 +99,7 @@ mod tests {
         assert_eq!(udp.source, "10.0.0.1:1".parse().unwrap());
         assert_eq!(udp.destination, "10.0.0.2:2".parse().unwrap());
         assert_eq!(udp.payload, b"hi");
+        assert_eq!(&f[udp.payload_offset..][..2], b"hi");
     }
 
     #[test]

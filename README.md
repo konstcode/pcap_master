@@ -40,12 +40,15 @@ pcap_master/                 Cargo workspace
 │   ├── message                commands + responses
 │   └── codec                  serialization + framing
 │
-├── parsers    (lib)         application-layer parsing & indexing  (shared)
-│   ├── parse                  apply a definition to bytes → structured records
-│   └── index                  build / query indexes from records
+├── parsers    (lib)         application-layer parsing  (shared)
+│   ├── pcap, net              pcap file → UDP payloads
+│   └── parse                  apply a definition to bytes → structured records
+│
+├── index      (lib)         build / query index files, fetch indexed messages  (shared)
 │
 └── model      (lib)         shared core types  (shared)
-    └── definition             protocol definitions (message types, fields)
+    ├── definition             protocol definitions (message types, fields)
+    └── index                  index templates, entries and queries
 ```
 
 ### Web layering (MVC)
@@ -66,15 +69,15 @@ event/IO-driven rather than MVC.
 
 ### Dependencies
 
-`host` and `agent` are symmetric: each depends on the two shared crates, which in turn
+`host` and `agent` are symmetric: each depends on the same shared crates, which in turn
 share their core types through `model`. The graph is acyclic.
 
 ```
-pm_host  ──►  host  ──┬──►  protocol ──►  model
-                      └──►  parsers  ──►  model
+pm_host  ──►  host  ──┬──►  protocol ─────────────►  model
+                      └──►  index ──►  parsers ──►  model
 
-pm_agent ──►  agent ──┬──►  protocol ──►  model
-                      └──►  parsers  ──►  model
+pm_agent ──►  agent ──┬──►  protocol ─────────────►  model
+                      └──►  index ──►  parsers ──►  model
 ```
 
 ### Runtime connections (single port)
@@ -150,11 +153,13 @@ Early / experimental. The module layout above is the **target**, not the current
 What exists today:
 
 - `pm_host` and `pm_agent` are libraries with thin `host` and `agent` binaries (the target
-  has the names the other way round). Capture and indexing in the agent are stubs.
+  has the names the other way round). Capture in the agent is a stub.
 - `protocol` has the host ⇆ agent messages and codec.
 - `model` has the protocol definition types, loaded from TOML.
-- `parsers` reads classic pcap files and applies a definition to UDP payloads. It does not
-  build indexes yet, and the agent does not use it yet.
+- `parsers` reads classic pcap files and applies a definition to UDP payloads.
+- `index` indexes a pcap by the fields an index template selects, answers queries, and
+  fetches indexed messages. The agent's index task uses it, but there are no host commands
+  for it yet.
 
 `testdata/demo_feed` has a made-up protocol with a definition (`demo_md.toml`) and captures
 for tests.

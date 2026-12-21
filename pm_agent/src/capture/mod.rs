@@ -47,6 +47,8 @@ pub enum CaptureCmd {
 /// Events emitted by the capture task (consumed by `index`).
 #[derive(Debug, Clone)]
 pub enum CaptureEvent {
+    /// Recording into a new pcap file started; it is not complete until `FileClosed`.
+    FileOpened { id: CaptureId },
     /// A pcap file was closed (capture stopped or file rotated) and is ready to index.
     FileClosed { id: CaptureId, path: PathBuf },
 }
@@ -68,6 +70,7 @@ pub async fn run(
                 let path = storage.capture_path(&id.to_string());
                 // TODO: spawn_blocking a libpcap capture writing to `path`.
                 info!(id, interface = %config.interface, path = %path.display(), "capture started");
+                events.send(CaptureEvent::FileOpened { id }).await?;
                 active.insert(id, CaptureStatus { id, config, path });
                 let _ = reply.send(Ok(id));
             }
