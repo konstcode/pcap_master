@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            UPDATE agents\n            SET name   = COALESCE(?, name),\n                port   = COALESCE(?, port),\n                ip     = COALESCE(?, ip)\n            WHERE id = ?\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "a1556f1c2afa92deae16eb7e48933a0f5242e3bd4b331a4d51cae1cbf98f10c3"
+}

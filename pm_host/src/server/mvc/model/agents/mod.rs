@@ -1,3 +1,4 @@
+use protocol::{Command, Message, Reply, Request};
 use sqlx::{
     Database, Decode, Encode, Row, Sqlite, Type,
     encode::IsNull,
@@ -5,7 +6,6 @@ use sqlx::{
     sqlite::{SqlitePool, SqliteRow, SqliteTypeInfo, SqliteValueRef},
 };
 use std::{fmt, net::IpAddr, net::SocketAddr, str::FromStr, time::Duration};
-use protocol::{Command, Message, Reply, Request};
 use tokio::net::TcpStream;
 
 /// Longest wait for an agent to connect and reply to one command.

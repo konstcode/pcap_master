@@ -1,4 +1,3 @@
-use chrono::Utc;
 use maud::{DOCTYPE, Markup, html}; // or chrono::Local
 
 use super::model::agents::Agent;

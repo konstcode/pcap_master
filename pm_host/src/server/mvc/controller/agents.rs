@@ -7,6 +7,7 @@ use super::super::model::agents::*;
 use super::view;
 use crate::server::State;
 
+#[allow(dead_code)] // not routed yet
 pub async fn index(state: Arc<State>) -> Response<Full<Bytes>> {
     Response::new(Full::new(view::hello_world(&state.agents().await).0.into()))
 }
