@@ -27,7 +27,7 @@ impl Server {
 
             // !NOTE: This part can be moved to Connection
             let io = TokioIo::new(stream);
-            println!("new client {}", &socket_addr);
+            println!("new client {}", socket_addr);
             let connect_state = state.clone();
             tokio::spawn(async move {
                 if let Err(err) = http1::Builder::new()

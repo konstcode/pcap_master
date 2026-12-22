@@ -1,4 +1,4 @@
-use maud::{DOCTYPE, Markup, html}; // or chrono::Local
+use maud::{DOCTYPE, Markup, html};
 
 use super::model::agents::Agent;
 

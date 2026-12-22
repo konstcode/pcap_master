@@ -14,7 +14,6 @@ protocol = { path = "protocol" }
 model = { path = "model" }
 parsers = { path = "parsers" }
 index = { path = "index" }
-chrono = "0.4"
 anyhow = "1.0"
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
 clap = { version = "4.6.10", features = ["derive"] }
