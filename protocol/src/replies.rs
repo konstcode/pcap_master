@@ -1,11 +1,23 @@
 //! Replies an agent sends back. Append new variants at the end (see the crate docs).
 
+use model::ConfigSummary;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
     Pong,
-    Echo { text: String },
+    Echo {
+        text: String,
+    },
+    Status(StatusReport),
+    /// The configuration was saved and is now used.
+    Configured,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusReport {
+    /// `None` if the agent has no index configuration yet.
+    pub index_config: Option<ConfigSummary>,
 }
 
 /// Returned instead of a [`Reply`] when a command fails.

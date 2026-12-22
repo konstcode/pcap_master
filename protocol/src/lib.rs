@@ -20,7 +20,7 @@ pub mod replies;
 pub use codec::{CodecError, handshake, read_message, write_message};
 pub use commands::Command;
 pub use message::{Hello, Message, Request, Response};
-pub use replies::{ErrorKind, ErrorReply, Reply};
+pub use replies::{ErrorKind, ErrorReply, Reply, StatusReport};
 
 /// Bumped on any incompatible change to the messages; checked during the handshake.
 pub const PROTOCOL_VERSION: u16 = 1;

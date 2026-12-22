@@ -158,8 +158,11 @@ What exists today:
 - `model` has the protocol definition types, loaded from TOML.
 - `parsers` reads classic pcap files and applies a definition to UDP payloads.
 - `index` indexes a pcap by the fields an index template selects, answers queries, and
-  fetches indexed messages. The agent's index task uses it, but there are no host commands
-  for it yet.
+  fetches indexed messages. The agent's index task uses it.
+- The agent saves its protocol definition and index template in
+  `<data dir>/config/index.toml` and loads them at startup. The `Status` command reports a
+  fingerprint of them, and `Configure` replaces them. The host doesn't send these commands
+  yet.
 
 `testdata/demo_feed` has a made-up protocol with a definition (`demo_md.toml`) and captures
 for tests.

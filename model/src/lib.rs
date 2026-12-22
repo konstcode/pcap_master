@@ -9,7 +9,7 @@ pub use definition::{
     ProtocolDef, ScalarType,
 };
 pub use index::{
-    Cursor, IndexEntry, IndexPage, IndexQuery, IndexTemplate, MessageRef, MessageSelection,
-    TemplateError,
+    ConfigError, ConfigSummary, Cursor, IndexConfig, IndexEntry, IndexPage, IndexQuery,
+    IndexTemplate, MessageRef, MessageSelection, TemplateError,
 };
 pub use value::ScalarValue;

@@ -4,6 +4,7 @@
 //! ```text
 //! <root>/captures/<id>.pcap
 //! <root>/index/<id>.idx
+//! <root>/config/index.toml     protocol definition and index template
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ impl Storage {
     pub async fn init(&self) -> std::io::Result<()> {
         tokio::fs::create_dir_all(self.captures_dir()).await?;
         tokio::fs::create_dir_all(self.index_dir()).await?;
+        tokio::fs::create_dir_all(self.config_dir()).await?;
         Ok(())
     }
 
@@ -35,6 +37,15 @@ impl Storage {
 
     pub fn index_dir(&self) -> PathBuf {
         self.root.join("index")
+    }
+
+    pub fn config_dir(&self) -> PathBuf {
+        self.root.join("config")
+    }
+
+    /// The active index configuration, kept across restarts.
+    pub fn index_config_path(&self) -> PathBuf {
+        self.config_dir().join("index.toml")
     }
 
     pub fn capture_path(&self, id: &str) -> PathBuf {

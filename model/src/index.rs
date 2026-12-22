@@ -6,8 +6,72 @@ use std::net::SocketAddrV4;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::definition::{FieldKind, ProtocolDef};
+use crate::definition::{DefError, FieldKind, ProtocolDef};
 use crate::value::ScalarValue;
+
+/// Everything an agent needs to index: how to parse the protocol and what to follow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexConfig {
+    pub definition: ProtocolDef,
+    pub template: IndexTemplate,
+}
+
+/// Identifies an [`IndexConfig`] without sending all of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSummary {
+    pub protocol: String,
+    pub version: u32,
+    /// Equal for equal configurations; see [`IndexConfig::fingerprint`].
+    pub fingerprint: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ConfigError {
+    #[error("invalid TOML: {0}")]
+    Toml(String),
+    #[error("invalid protocol definition: {0}")]
+    Definition(#[from] DefError),
+    #[error("invalid index template: {0}")]
+    Template(#[from] TemplateError),
+}
+
+impl IndexConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.definition.validate()?;
+        self.template.validate(&self.definition)?;
+        Ok(())
+    }
+
+    /// Parse and validate. The definition is the `[definition]` table, in the format of
+    /// [`ProtocolDef::from_toml`], and the template is the `[template]` table.
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        let config: IndexConfig =
+            toml::from_str(text).map_err(|e| ConfigError::Toml(e.to_string()))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn to_toml(&self) -> Result<String, ConfigError> {
+        toml::to_string(self).map_err(|e| ConfigError::Toml(e.to_string()))
+    }
+
+    /// FNV-1a over the postcard encoding. The same in every build that has the same types,
+    /// so the host can compare it with the agent's. Detects changes, not tampering.
+    pub fn fingerprint(&self) -> u64 {
+        let bytes = postcard::to_stdvec(self).expect("serializing to memory cannot fail");
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    pub fn summary(&self) -> ConfigSummary {
+        ConfigSummary {
+            protocol: self.definition.name.clone(),
+            version: self.definition.version,
+            fingerprint: self.fingerprint(),
+        }
+    }
+}
 
 /// The fields to follow. Messages that are not listed are not indexed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +267,57 @@ mod tests {
             check(&[("DepthSnapshot", &["levels"])]),
             Err(GroupField { .. })
         ));
+    }
+
+    fn demo_config() -> IndexConfig {
+        IndexConfig {
+            definition: demo(),
+            template: IndexTemplate {
+                protocol: "DEMO-MD".into(),
+                version: 1,
+                destination: Some("239.1.1.1:30001".parse().unwrap()),
+                messages: vec![MessageSelection {
+                    message: "Trade".into(),
+                    fields: vec!["price".into()],
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn config_roundtrips_through_toml() {
+        let config = demo_config();
+        let text = config.to_toml().unwrap();
+        assert_eq!(IndexConfig::from_toml(&text).unwrap(), config);
+
+        let mut other = demo_config();
+        other.template.destination = None;
+        let text = other.to_toml().unwrap();
+        assert_eq!(IndexConfig::from_toml(&text).unwrap(), other);
+
+        let broken = text.replace("message = \"Trade\"", "message = \"Nope\"");
+        assert_ne!(broken, text);
+        assert!(matches!(
+            IndexConfig::from_toml(&broken),
+            Err(ConfigError::Template(_))
+        ));
+        assert!(matches!(
+            IndexConfig::from_toml("x ="),
+            Err(ConfigError::Toml(_))
+        ));
+    }
+
+    #[test]
+    fn fingerprint_follows_any_change() {
+        let config = demo_config();
+        assert_eq!(config.fingerprint(), demo_config().fingerprint());
+        let mut field = demo_config();
+        field.template.messages[0].fields.push("quantity".into());
+        let mut definition = demo_config();
+        definition.definition.messages[0].name = "Beat".into();
+        assert_ne!(field.fingerprint(), config.fingerprint());
+        assert_ne!(definition.fingerprint(), config.fingerprint());
+        assert_eq!(config.summary().protocol, "DEMO-MD");
     }
 
     #[test]

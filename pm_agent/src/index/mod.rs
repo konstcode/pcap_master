@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use ::index::{BuildSummary, FileQuery, IndexError, IndexFile};
 use anyhow::Context;
-use model::{Cursor, IndexEntry, IndexPage, IndexQuery, IndexTemplate, MessageRef, ProtocolDef};
+use model::{ConfigSummary, Cursor, IndexConfig, IndexEntry, IndexPage, IndexQuery, MessageRef};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, info, warn};
@@ -24,21 +24,18 @@ use crate::storage::Storage;
 /// Longest message [`IndexCmd::Fetch`] reads; a larger length comes from a forged reference.
 const MAX_MESSAGE_LEN: u32 = 65_536;
 
-/// What to index. One is active per agent.
-#[derive(Debug, Clone, PartialEq)]
-pub struct IndexConfig {
-    pub definition: ProtocolDef,
-    pub template: IndexTemplate,
-}
-
 /// Commands sent to the index task (usually from `control`).
 #[derive(Debug)]
 pub enum IndexCmd {
-    /// Set the active configuration. Existing indexes are rebuilt when they are next queried.
-    /// Kept in memory only, so the host has to send it again after an agent restart.
+    /// Set the active configuration and save it, so it is loaded again when the agent
+    /// starts. Existing indexes are rebuilt when they are next queried.
     Configure {
         config: Box<IndexConfig>,
         reply: oneshot::Sender<anyhow::Result<()>>,
+    },
+    /// Which configuration is active, if any.
+    Status {
+        reply: oneshot::Sender<Option<ConfigSummary>>,
     },
     /// Query all closed captures, oldest first. Indexes that are missing or were built with
     /// another configuration are built first.
@@ -74,9 +71,10 @@ pub async fn run(
     mut events: mpsc::Receiver<CaptureEvent>,
     mut cmds: mpsc::Receiver<IndexCmd>,
 ) -> anyhow::Result<()> {
+    let config = load_config(&storage).await;
     let mut indexer = Indexer {
         storage,
-        config: None,
+        config,
         recording: HashSet::new(),
     };
     let mut events_open = true;
@@ -105,7 +103,10 @@ pub async fn run(
             },
             cmd = cmds.recv(), if cmds_open => match cmd {
                 Some(IndexCmd::Configure { config, reply }) => {
-                    let _ = reply.send(indexer.configure(*config));
+                    let _ = reply.send(indexer.configure(*config).await);
+                }
+                Some(IndexCmd::Status { reply }) => {
+                    let _ = reply.send(indexer.config.as_ref().map(|c| c.summary()));
                 }
                 Some(IndexCmd::Query { query, reply }) => {
                     let _ = reply.send(indexer.query(query).await);
@@ -130,10 +131,11 @@ struct Indexer {
 }
 
 impl Indexer {
-    fn configure(&mut self, config: IndexConfig) -> anyhow::Result<()> {
-        config.definition.validate()?;
-        config.template.validate(&config.definition)?;
-        info!(protocol = %config.definition.name, "index template set");
+    /// Saved first, so the active configuration is always the one on disk.
+    async fn configure(&mut self, config: IndexConfig) -> anyhow::Result<()> {
+        config.validate()?;
+        save_config(&self.storage, &config).await?;
+        info!(protocol = %config.definition.name, fingerprint = config.fingerprint(), "index configuration set");
         self.config = Some(Arc::new(config));
         Ok(())
     }
@@ -166,6 +168,51 @@ impl Indexer {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("no index template set"))
     }
+}
+
+/// The saved configuration. A missing file means none was set; an unreadable or invalid one
+/// is logged and ignored, so the host is asked to send it again instead of the agent failing.
+async fn load_config(storage: &Storage) -> Option<Arc<IndexConfig>> {
+    let path = storage.index_config_path();
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            info!("no saved index configuration");
+            return None;
+        }
+        Err(e) => {
+            error!(path = %path.display(), error = %e, "cannot read saved index configuration");
+            return None;
+        }
+    };
+    match IndexConfig::from_toml(&text) {
+        Ok(config) => {
+            info!(protocol = %config.definition.name, fingerprint = config.fingerprint(), "saved index configuration loaded");
+            Some(Arc::new(config))
+        }
+        Err(e) => {
+            error!(path = %path.display(), error = %e, "saved index configuration is invalid, ignored");
+            None
+        }
+    }
+}
+
+/// Written to a temporary file and renamed, so a crash leaves either the old or the new one.
+async fn save_config(storage: &Storage, config: &IndexConfig) -> anyhow::Result<()> {
+    let path = storage.index_config_path();
+    let temporary = path.with_extension("tmp");
+    let text = config.to_toml()?;
+    let write = async {
+        let mut file = tokio::fs::File::create(&temporary).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, text.as_bytes()).await?;
+        file.sync_all().await?;
+        tokio::fs::rename(&temporary, &path).await
+    };
+    if let Err(e) = write.await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(anyhow::Error::new(e).context("cannot save the index configuration"));
+    }
+    Ok(())
 }
 
 /// Runs on a blocking thread.
@@ -307,7 +354,7 @@ fn build(
 mod tests {
     use std::path::PathBuf;
 
-    use model::MessageSelection;
+    use model::{IndexTemplate, MessageSelection, ProtocolDef};
     use parsers::Parser;
 
     use super::*;
@@ -332,6 +379,57 @@ mod tests {
                 }],
             },
         })
+    }
+
+    async fn status(cmds: &mpsc::Sender<IndexCmd>) -> Option<ConfigSummary> {
+        let (reply, answer) = oneshot::channel();
+        cmds.send(IndexCmd::Status { reply }).await.unwrap();
+        answer.await.unwrap()
+    }
+
+    /// Starts an index task over `storage`; it stops when the returned sender is dropped.
+    fn spawn(storage: &Storage) -> (mpsc::Sender<IndexCmd>, tokio::task::JoinHandle<()>) {
+        let (_events, events_rx) = mpsc::channel(1);
+        let (cmds, cmds_rx) = mpsc::channel(8);
+        let storage = storage.clone();
+        let task = tokio::spawn(async move { run(storage, events_rx, cmds_rx).await.unwrap() });
+        (cmds, task)
+    }
+
+    #[tokio::test]
+    async fn configuration_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pm_agent_index_cfg_{}", std::process::id()));
+        let storage = Storage::new(&dir);
+        storage.init().await.unwrap();
+
+        let (cmds, task) = spawn(&storage);
+        assert_eq!(status(&cmds).await, None);
+        let config = config("Trade");
+        let expected = config.summary();
+        let (reply, answer) = oneshot::channel();
+        cmds.send(IndexCmd::Configure { config, reply })
+            .await
+            .unwrap();
+        answer.await.unwrap().unwrap();
+        assert_eq!(status(&cmds).await, Some(expected.clone()));
+        drop(cmds);
+        task.await.unwrap();
+
+        // Loaded from the file by a new task.
+        assert!(storage.index_config_path().exists());
+        let (cmds, task) = spawn(&storage);
+        assert_eq!(status(&cmds).await, Some(expected));
+        drop(cmds);
+        task.await.unwrap();
+
+        // An invalid file is ignored, so the host is asked for a new configuration.
+        std::fs::write(storage.index_config_path(), "garbage").unwrap();
+        let (cmds, task) = spawn(&storage);
+        assert_eq!(status(&cmds).await, None);
+        drop(cmds);
+        task.await.unwrap();
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     struct Agent {
