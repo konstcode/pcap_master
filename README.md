@@ -154,9 +154,14 @@ What exists today:
 
 - `pm_host` and `pm_agent` are libraries with thin `host` and `agent` binaries (the target
   has the names the other way round). Capture in the agent is a stub: a recording makes
-  an empty pcap.
+  an empty pcap. The pcap writer it will use is done: capture ids are never reused, and a
+  file that would grow past the size limit is closed and a new one started (like
+  tcpdump's `-C`).
 - `protocol` has the host ⇆ agent messages and codec: `Status`, `Configure`, `QueryIndex`,
-  `FetchMessages`, `StartRecording` and `StopRecording`.
+  `FetchMessages`, `StartRecording`, `StopRecording` and `ConfigureCapture`.
+- `ConfigureCapture` sets how long the agent keeps captures and the file size limit. The
+  agent saves them in `<data dir>/config/capture.toml`, reports them in `Status`, and
+  deletes finished captures older than the limit (with their indexes) every minute.
 - `model` has the protocol definition types, loaded from TOML.
 - `parsers` reads classic pcap files and applies a definition to UDP payloads.
 - `index` indexes a pcap by the fields an index template selects, answers queries, and

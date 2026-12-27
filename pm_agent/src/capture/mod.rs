@@ -6,10 +6,16 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use tokio::sync::{mpsc, oneshot};
-use tracing::{info, warn};
+use std::sync::Arc;
+
+use protocol::CaptureSettings;
+use tokio::sync::{mpsc, oneshot, watch};
+use tracing::{error, info, warn};
 
 use crate::storage::Storage;
+use writer::{CaptureIds, RotatingWriter};
+
+pub mod writer;
 
 pub type CaptureId = u64;
 
@@ -25,7 +31,6 @@ pub struct CaptureConfig {
 pub struct CaptureStatus {
     pub id: CaptureId,
     pub config: CaptureConfig,
-    pub path: PathBuf,
     /// When it started, in nanoseconds since the Unix epoch.
     pub started_ns: u64,
 }
@@ -63,66 +68,76 @@ pub enum CaptureEvent {
     FileClosed { id: CaptureId, path: PathBuf },
 }
 
-/// Runs until the command channel is closed.
+/// A running recording and the writer of its files.
+struct Recording {
+    status: CaptureStatus,
+    writer: RotatingWriter,
+}
+
+/// Runs until the command channel is closed. `settings` gives the file size limit for
+/// each new recording.
 pub async fn run(
     storage: Storage,
     mut cmds: mpsc::Receiver<CaptureCmd>,
     events: mpsc::Sender<CaptureEvent>,
+    settings: watch::Receiver<CaptureSettings>,
 ) -> anyhow::Result<()> {
-    let mut active: HashMap<CaptureId, CaptureStatus> = HashMap::new();
-    // Continue after the captures already on disk, so a new recording never reuses (and
-    // overwrites) an old capture's id after a restart.
-    let mut next_id: CaptureId = {
+    let ids = {
         let storage = storage.clone();
-        tokio::task::spawn_blocking(move || storage.capture_ids())
-            .await??
-            .last()
-            .map_or(1, |last| last + 1)
+        Arc::new(tokio::task::spawn_blocking(move || CaptureIds::load(&storage)).await??)
     };
+    let mut active: HashMap<CaptureId, Recording> = HashMap::new();
 
     while let Some(cmd) = cmds.recv().await {
         match cmd {
             CaptureCmd::Start { config, reply } => {
                 if let Some(running) = active.values().next() {
-                    let interface = running.config.interface.clone();
+                    let interface = running.status.config.interface.clone();
                     let _ = reply.send(Err(AlreadyRecording { interface }.into()));
                     continue;
                 }
-                let id = next_id;
-                let path = storage.capture_path(&id.to_string());
-                // TODO: spawn_blocking a libpcap capture writing to `path`. Until then the
-                // file only gets a pcap header, so the recording is an empty capture.
-                if let Err(e) = tokio::fs::write(&path, EMPTY_PCAP).await {
-                    let e = anyhow::Error::new(e).context(format!("creating {}", path.display()));
-                    let _ = reply.send(Err(e));
-                    continue;
-                }
-                next_id += 1;
-                info!(id, interface = %config.interface, path = %path.display(), "capture started");
-                events.send(CaptureEvent::FileOpened { id }).await?;
-                let started_ns = now_ns();
-                active.insert(
+                let max_bytes = settings.borrow().max_file_bytes;
+                let (storage, ids, events) = (storage.clone(), ids.clone(), events.clone());
+                // Opening announces the file, before the reply below (see `index`).
+                let opened = tokio::task::spawn_blocking(move || {
+                    RotatingWriter::create(&storage, ids, max_bytes, events)
+                })
+                .await?;
+                let writer = match opened {
+                    Ok(writer) => writer,
+                    Err(e) => {
+                        let _ = reply.send(Err(e.context("cannot create the capture file")));
+                        continue;
+                    }
+                };
+                // TODO: a blocking capture thread (libpcap) that reads packets from
+                // `config.interface` and passes them to `writer.write_packet`. Until then a
+                // recording is an empty capture.
+                let id = writer.current();
+                info!(id, interface = %config.interface, ?max_bytes, "capture started");
+                let status = CaptureStatus {
                     id,
-                    CaptureStatus {
-                        id,
-                        config,
-                        path,
-                        started_ns,
-                    },
-                );
+                    config,
+                    started_ns: now_ns(),
+                };
+                active.insert(id, Recording { status, writer });
                 let _ = reply.send(Ok(id));
             }
             CaptureCmd::Stop { id, reply } => match active.remove(&id) {
-                Some(status) => {
-                    // TODO: signal the capture thread to stop and wait for it to flush.
-                    info!(id, "capture stopped");
-                    events
-                        .send(CaptureEvent::FileClosed {
-                            id,
-                            path: status.path,
-                        })
-                        .await?;
-                    let _ = reply.send(Ok(()));
+                Some(recording) => {
+                    // TODO: signal the capture thread to stop, then finish its writer.
+                    let finished =
+                        tokio::task::spawn_blocking(move || recording.writer.finish()).await?;
+                    match finished {
+                        Ok(last) => {
+                            info!(id, last, "capture stopped");
+                            let _ = reply.send(Ok(()));
+                        }
+                        Err(e) => {
+                            error!(id, error = %e, "capture stopped, closing its file failed");
+                            let _ = reply.send(Err(e));
+                        }
+                    }
                 }
                 None => {
                     warn!(id, "stop requested for unknown capture");
@@ -130,7 +145,7 @@ pub async fn run(
                 }
             },
             CaptureCmd::Status { reply } => {
-                let _ = reply.send(active.values().cloned().collect());
+                let _ = reply.send(active.values().map(|r| r.status.clone()).collect());
             }
         }
     }
@@ -138,12 +153,6 @@ pub async fn run(
     info!("capture command channel closed, exiting");
     Ok(())
 }
-
-/// Pcap global header: little-endian magic, version 2.4, no time zone or accuracy,
-/// snaplen 262144, link type Ethernet.
-const EMPTY_PCAP: [u8; 24] = [
-    0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, 0, 0, 0,
-];
 
 fn now_ns() -> u64 {
     std::time::SystemTime::now()

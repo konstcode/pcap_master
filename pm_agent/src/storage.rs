@@ -48,6 +48,17 @@ impl Storage {
         self.config_dir().join("index.toml")
     }
 
+    /// How captures are kept, as the host last set it.
+    pub fn capture_settings_path(&self) -> PathBuf {
+        self.config_dir().join("capture.toml")
+    }
+
+    /// The next capture id, kept so ids are never reused, even after old captures are
+    /// deleted.
+    pub fn next_capture_id_path(&self) -> PathBuf {
+        self.captures_dir().join("next_id")
+    }
+
     pub fn capture_path(&self, id: &str) -> PathBuf {
         self.captures_dir().join(format!("{id}.pcap"))
     }
@@ -70,4 +81,19 @@ impl Storage {
         ids.sort_unstable();
         Ok(ids)
     }
+}
+
+/// Write `bytes` to a temporary file next to `path`, sync it and rename it over `path`, so
+/// a crash leaves either the old or the new content.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    let write = || {
+        let mut file = std::fs::File::create(&temporary)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
 }

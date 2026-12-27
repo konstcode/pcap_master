@@ -3,12 +3,14 @@
 //!
 //! TODO: per the design the agent should dial out to the host; for now it still listens.
 
+use std::sync::Arc;
+
 use protocol::{
-    Command, ErrorKind, ErrorReply, MAX_FETCH_MESSAGES, MAX_QUERY_LIMIT, Message, RecordingInfo,
-    Reply, Response, StatusReport,
+    CaptureSettings, Command, ErrorKind, ErrorReply, MAX_FETCH_MESSAGES, MAX_QUERY_LIMIT, Message,
+    RecordingInfo, Reply, Response, StatusReport,
 };
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{Instrument, debug, error, info, info_span, warn};
 
 use crate::capture::{AlreadyRecording, CaptureCmd, CaptureConfig, CaptureStatus};
@@ -20,6 +22,8 @@ use crate::storage::Storage;
 pub struct Handles {
     pub capture: mpsc::Sender<CaptureCmd>,
     pub index: mpsc::Sender<IndexCmd>,
+    /// Capture settings: the capture and index tasks follow changes sent here.
+    pub settings: Arc<watch::Sender<CaptureSettings>>,
     pub storage: Storage,
 }
 
@@ -82,6 +86,7 @@ async fn handle(command: Command, handles: &Handles) -> Result<Reply, ErrorReply
             Ok(Reply::Status(StatusReport {
                 index_config,
                 recording,
+                capture: handles.settings.borrow().clone(),
             }))
         }
         Command::Configure { config } => {
@@ -137,6 +142,21 @@ async fn handle(command: Command, handles: &Handles) -> Result<Reply, ErrorReply
                 .await?
                 .map_err(internal)?;
             Ok(Reply::RecordingStopped)
+        }
+        Command::ConfigureCapture { settings } => {
+            settings
+                .validate()
+                .map_err(|e| ErrorReply::new(ErrorKind::BadRequest, e))?;
+            // Saved first, so the settings in use are always the ones on disk.
+            let storage = handles.storage.clone();
+            let saved = settings.clone();
+            tokio::task::spawn_blocking(move || crate::settings::save(&storage, &saved))
+                .await
+                .map_err(|e| internal(e.into()))?
+                .map_err(internal)?;
+            info!(?settings, "capture settings set");
+            handles.settings.send_replace(settings);
+            Ok(Reply::CaptureConfigured)
         }
     }
 }
@@ -320,6 +340,7 @@ mod tests {
             Ok(Reply::Status(StatusReport {
                 index_config,
                 recording: None,
+                capture: CaptureSettings::default(),
             }))
         };
 
@@ -439,5 +460,61 @@ mod tests {
         let resp = request(&mut stream, 6, Command::StopRecording).await;
         assert_eq!(resp.result, Ok(Reply::RecordingStopped));
         assert_eq!(recording(&mut stream, 7).await, None);
+    }
+
+    #[tokio::test]
+    async fn configure_capture() {
+        let (addr, dir) = start_agent("capture_settings", 1).await;
+        // The capture was last written two days ago.
+        let pcap = dir.0.join("captures/1.pcap");
+        let two_days = std::time::Duration::from_secs(2 * 86_400);
+        let old = std::time::SystemTime::now() - two_days;
+        std::fs::File::options()
+            .write(true)
+            .open(&pcap)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let mut stream = connect(addr).await;
+        assert_eq!(
+            status(&mut stream, 1).await.capture,
+            CaptureSettings::default()
+        );
+
+        let bad = CaptureSettings {
+            keep_for_secs: Some(0),
+            max_file_bytes: None,
+        };
+        let resp = request(&mut stream, 2, Command::ConfigureCapture { settings: bad }).await;
+        assert_eq!(error_kind(&resp), Some(ErrorKind::BadRequest));
+
+        let settings = CaptureSettings {
+            keep_for_secs: Some(7 * 86_400),
+            max_file_bytes: Some(100_000_000),
+        };
+        let command = Command::ConfigureCapture {
+            settings: settings.clone(),
+        };
+        let resp = request(&mut stream, 3, command).await;
+        assert_eq!(resp.result, Ok(Reply::CaptureConfigured));
+        assert_eq!(status(&mut stream, 4).await.capture, settings);
+        let saved = Storage::new(&dir.0);
+        assert_eq!(crate::settings::load(&saved), settings);
+        assert!(pcap.exists(), "kept for 7 days");
+
+        // Keeping captures for one day deletes it right away.
+        let settings = CaptureSettings {
+            keep_for_secs: Some(86_400),
+            max_file_bytes: None,
+        };
+        let resp = request(&mut stream, 5, Command::ConfigureCapture { settings }).await;
+        assert_eq!(resp.result, Ok(Reply::CaptureConfigured));
+        for _ in 0..100 {
+            if !pcap.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!pcap.exists(), "deleted after the settings changed");
     }
 }

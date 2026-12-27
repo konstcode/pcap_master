@@ -1,6 +1,8 @@
 //! Replies an agent sends back. Append new variants at the end (see the crate docs).
 
 use model::{ConfigSummary, IndexPage};
+
+use crate::CaptureSettings;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +20,7 @@ pub enum Reply {
     Messages(Vec<Vec<u8>>),
     RecordingStarted,
     RecordingStopped,
+    CaptureConfigured,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +29,7 @@ pub struct StatusReport {
     pub index_config: Option<ConfigSummary>,
     /// `None` if the agent is not recording.
     pub recording: Option<RecordingInfo>,
+    pub capture: CaptureSettings,
 }
 
 /// The agent's active recording.

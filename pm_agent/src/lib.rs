@@ -10,13 +10,15 @@
 pub mod capture;
 pub mod control;
 pub mod index;
+pub mod settings;
 pub mod storage;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::Parser;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::info;
 
 use crate::storage::Storage;
@@ -61,20 +63,28 @@ pub async fn run(storage: Storage, listener: TcpListener) -> anyhow::Result<()> 
     let (capture_tx, capture_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (event_tx, event_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (index_tx, index_rx) = mpsc::channel(CHANNEL_CAPACITY);
+    let loaded = {
+        let storage = storage.clone();
+        tokio::task::spawn_blocking(move || settings::load(&storage)).await?
+    };
+    let (settings_tx, settings_rx) = watch::channel(loaded);
 
     let mut capture_task = AbortOnDrop(tokio::spawn(capture::run(
         storage.clone(),
         capture_rx,
         event_tx,
+        settings_rx.clone(),
     )));
     let mut index_task = AbortOnDrop(tokio::spawn(index::run(
         storage.clone(),
         event_rx,
         index_rx,
+        settings_rx,
     )));
     let handles = control::Handles {
         capture: capture_tx,
         index: index_tx,
+        settings: Arc::new(settings_tx),
         storage,
     };
     let mut control_task = AbortOnDrop(tokio::spawn(control::serve(listener, handles)));

@@ -2,6 +2,8 @@
 //! (see the crate docs).
 
 use model::{IndexConfig, IndexQuery, MessageRef};
+
+use crate::CaptureSettings;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,4 +33,8 @@ pub enum Command {
     },
     /// Stop the active recording; its capture becomes available to [`QueryIndex`](Command::QueryIndex).
     StopRecording,
+    /// Replace how the agent keeps its captures. The agent saves the settings, reports
+    /// them in [`Status`](Command::Status) and uses them from then on; a new file size
+    /// limit applies from the next recording.
+    ConfigureCapture { settings: CaptureSettings },
 }

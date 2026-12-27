@@ -9,7 +9,9 @@
 
 use model::{Cursor, IndexEntry, IndexQuery, MessageRef};
 use parsers::{Fields, Parser, Value};
-use protocol::{Command, ErrorKind, ErrorReply, RecordingInfo, Reply, StatusReport};
+use protocol::{
+    CaptureSettings, Command, ErrorKind, ErrorReply, RecordingInfo, Reply, StatusReport,
+};
 use sqlx::sqlite::SqlitePool;
 
 use super::agents::Agent;
@@ -83,6 +85,9 @@ pub struct AgentState {
     /// Protocol name and version of the configuration the agent has, if any.
     pub protocol: Option<(String, u32)>,
     pub recording: Option<RecordingView>,
+    /// How the agent keeps its captures. The agent saves these, so they are set only when
+    /// they should change.
+    pub capture: CaptureSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +145,7 @@ pub async fn agent_state(db: &SqlitePool, agent: &Agent) -> anyhow::Result<Agent
             && status.index_config.as_ref().map(|c| c.fingerprint) == wanted,
         protocol: status.index_config.map(|c| (c.protocol, c.version)),
         recording: status.recording.map(recording_view),
+        capture: status.capture,
     })
 }
 
@@ -288,6 +294,19 @@ pub async fn start_recording(
     match agent.request(command).await? {
         Reply::RecordingStarted => Ok(()),
         other => anyhow::bail!("unexpected reply to StartRecording: {other:?}"),
+    }
+}
+
+/// Set how long the agent keeps captures and how large one file may grow while recording.
+/// The agent checks the values (a [`ErrorKind::BadRequest`] if they are invalid) and keeps
+/// them across restarts.
+pub async fn configure_capture(agent: &Agent, settings: CaptureSettings) -> anyhow::Result<()> {
+    match agent
+        .request(Command::ConfigureCapture { settings })
+        .await?
+    {
+        Reply::CaptureConfigured => Ok(()),
+        other => anyhow::bail!("unexpected reply to ConfigureCapture: {other:?}"),
     }
 }
 
@@ -506,7 +525,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn starts_and_stops_recording(db: SqlitePool) -> anyhow::Result<()> {
+    async fn records_and_sets_capture_settings(db: SqlitePool) -> anyhow::Result<()> {
         let (agent, _dir) = start_agent(&db, "recording").await;
         assert_eq!(agent_state(&db, &agent).await?.recording, None);
 
@@ -523,6 +542,23 @@ mod tests {
 
         stop_recording(&agent).await?;
         assert_eq!(agent_state(&db, &agent).await?.recording, None);
+
+        assert_eq!(
+            agent_state(&db, &agent).await?.capture,
+            CaptureSettings::default()
+        );
+        let settings = CaptureSettings {
+            keep_for_secs: Some(86_400),
+            max_file_bytes: Some(protocol::MIN_FILE_BYTES),
+        };
+        configure_capture(&agent, settings.clone()).await?;
+        assert_eq!(agent_state(&db, &agent).await?.capture, settings);
+        let too_small = CaptureSettings {
+            keep_for_secs: None,
+            max_file_bytes: Some(1),
+        };
+        let err = configure_capture(&agent, too_small).await.unwrap_err();
+        assert_eq!(error_kind(&err), Some(ErrorKind::BadRequest));
         let err = stop_recording(&agent).await.unwrap_err();
         assert_eq!(error_kind(&err), Some(ErrorKind::BadRequest));
         Ok(())

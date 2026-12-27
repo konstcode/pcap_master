@@ -10,12 +10,14 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use ::index::{BuildSummary, FileQuery, IndexError, IndexFile};
 use anyhow::Context;
 use model::{ConfigSummary, Cursor, IndexConfig, IndexEntry, IndexPage, IndexQuery, MessageRef};
+use protocol::CaptureSettings;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, error, info, warn};
 
 use crate::capture::{CaptureEvent, CaptureId};
@@ -65,11 +67,16 @@ struct MessageData {
     length: u32,
 }
 
-/// Runs until both input channels are closed.
+/// How often finished captures are checked against [`CaptureSettings::keep_for_secs`].
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+
+/// Runs until both input channels are closed. Also deletes captures older than `settings`
+/// allow: at start, every [`SWEEP_EVERY`] and whenever the settings change.
 pub async fn run(
     storage: Storage,
     mut events: mpsc::Receiver<CaptureEvent>,
     mut cmds: mpsc::Receiver<IndexCmd>,
+    mut settings: watch::Receiver<CaptureSettings>,
 ) -> anyhow::Result<()> {
     let config = load_config(&storage).await;
     let mut indexer = Indexer {
@@ -79,6 +86,9 @@ pub async fn run(
     };
     let mut events_open = true;
     let mut cmds_open = true;
+    let mut settings_open = true;
+    let mut sweep_timer = tokio::time::interval(SWEEP_EVERY);
+    sweep_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     while events_open || cmds_open {
         tokio::select! {
@@ -116,6 +126,17 @@ pub async fn run(
                 }
                 None => cmds_open = false,
             },
+            changed = settings.changed(), if settings_open => match changed {
+                Ok(()) => {
+                    let keep_for = settings.borrow_and_update().keep_for_secs;
+                    indexer.sweep(keep_for).await;
+                }
+                Err(_) => settings_open = false,
+            },
+            _ = sweep_timer.tick() => {
+                let keep_for = settings.borrow().keep_for_secs;
+                indexer.sweep(keep_for).await;
+            }
         }
     }
 
@@ -163,6 +184,25 @@ impl Indexer {
         .await?
     }
 
+    /// Delete finished captures last written more than `keep_for_secs` ago, with their
+    /// indexes. Captures being recorded are kept.
+    async fn sweep(&self, keep_for_secs: Option<u64>) {
+        let Some(keep_for) = keep_for_secs.map(Duration::from_secs) else {
+            return;
+        };
+        let (storage, recording) = (self.storage.clone(), self.recording.clone());
+        let swept = tokio::task::spawn_blocking(move || {
+            delete_older(&storage, keep_for, &recording, SystemTime::now())
+        })
+        .await;
+        match swept {
+            Ok(Ok(deleted)) if deleted.is_empty() => {}
+            Ok(Ok(deleted)) => info!(?deleted, "old captures deleted"),
+            Ok(Err(e)) => error!(error = %e, "deleting old captures failed"),
+            Err(e) => error!(error = %e, "deleting old captures panicked"),
+        }
+    }
+
     fn active_config(&self) -> anyhow::Result<Arc<IndexConfig>> {
         self.config
             .clone()
@@ -197,22 +237,42 @@ async fn load_config(storage: &Storage) -> Option<Arc<IndexConfig>> {
     }
 }
 
-/// Written to a temporary file and renamed, so a crash leaves either the old or the new one.
+/// Written with [`write_atomic`](crate::storage::write_atomic).
 async fn save_config(storage: &Storage, config: &IndexConfig) -> anyhow::Result<()> {
     let path = storage.index_config_path();
-    let temporary = path.with_extension("tmp");
     let text = config.to_toml()?;
-    let write = async {
-        let mut file = tokio::fs::File::create(&temporary).await?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, text.as_bytes()).await?;
-        file.sync_all().await?;
-        tokio::fs::rename(&temporary, &path).await
-    };
-    if let Err(e) = write.await {
-        let _ = tokio::fs::remove_file(&temporary).await;
-        return Err(anyhow::Error::new(e).context("cannot save the index configuration"));
+    tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, text.as_bytes()))
+        .await?
+        .context("cannot save the index configuration")
+}
+
+/// Runs on a blocking thread. The index goes first: if the agent stops in between, the
+/// capture is still there and is indexed again.
+fn delete_older(
+    storage: &Storage,
+    keep_for: Duration,
+    recording: &HashSet<CaptureId>,
+    now: SystemTime,
+) -> std::io::Result<Vec<CaptureId>> {
+    let mut deleted = Vec::new();
+    for capture in storage.capture_ids()? {
+        if recording.contains(&capture) {
+            continue;
+        }
+        let id = capture.to_string();
+        let pcap = storage.capture_path(&id);
+        let written = std::fs::metadata(&pcap)?.modified()?;
+        if now.duration_since(written).unwrap_or_default() <= keep_for {
+            continue;
+        }
+        match std::fs::remove_file(storage.index_path(&id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        std::fs::remove_file(&pcap)?;
+        deleted.push(capture);
     }
-    Ok(())
+    Ok(deleted)
 }
 
 /// Runs on a blocking thread.
@@ -292,7 +352,7 @@ fn current_index(
 ) -> Result<IndexFile, IndexError> {
     let id = capture.to_string();
     let path = storage.index_path(&id);
-    // A capture id can be used again after an agent restart, so the pcap may be newer.
+    // An index older than its pcap is outdated, e.g. a pcap that was replaced by hand.
     let modified = |path| std::fs::metadata(path).and_then(|m| m.modified());
     let fresh = match (modified(&storage.capture_path(&id)), modified(&path)) {
         (Ok(pcap), Ok(index)) => pcap <= index,
@@ -392,7 +452,9 @@ mod tests {
         let (_events, events_rx) = mpsc::channel(1);
         let (cmds, cmds_rx) = mpsc::channel(8);
         let storage = storage.clone();
-        let task = tokio::spawn(async move { run(storage, events_rx, cmds_rx).await.unwrap() });
+        let settings = watch::channel(CaptureSettings::default()).1;
+        let task =
+            tokio::spawn(async move { run(storage, events_rx, cmds_rx, settings).await.unwrap() });
         (cmds, task)
     }
 
@@ -454,7 +516,8 @@ mod tests {
             }
             let (events, events_rx) = mpsc::channel(8);
             let (cmds, cmds_rx) = mpsc::channel(8);
-            tokio::spawn(run(storage.clone(), events_rx, cmds_rx));
+            let settings = watch::channel(CaptureSettings::default()).1;
+            tokio::spawn(run(storage.clone(), events_rx, cmds_rx, settings));
             Self {
                 dir,
                 storage,
@@ -598,5 +661,32 @@ mod tests {
         let messages = vec![MessageRef::from_bytes(Vec::new())];
         let answer = agent.send(|reply| IndexCmd::Fetch { messages, reply });
         assert!(answer.await.is_err());
+    }
+
+    #[test]
+    fn deletes_only_old_finished_captures() {
+        let dir = std::env::temp_dir().join(format!("pm_agent_sweep_{}", std::process::id()));
+        let storage = Storage::new(&dir);
+        std::fs::create_dir_all(storage.captures_dir()).unwrap();
+        std::fs::create_dir_all(storage.index_dir()).unwrap();
+        let now = SystemTime::now();
+        let hour = Duration::from_secs(3600);
+        // 1 and 2 were last written two hours ago, 3 just now; 2 is still recording.
+        for (id, written) in [("1", now - 2 * hour), ("2", now - 2 * hour), ("3", now)] {
+            let pcap = File::create(storage.capture_path(id)).unwrap();
+            pcap.set_modified(written).unwrap();
+            File::create(storage.index_path(id)).unwrap();
+        }
+
+        let recording = HashSet::from([2]);
+        let deleted = delete_older(&storage, hour, &recording, now).unwrap();
+        assert_eq!(deleted, [1]);
+        assert!(!storage.capture_path("1").exists() && !storage.index_path("1").exists());
+        assert_eq!(storage.capture_ids().unwrap(), [2, 3]);
+
+        // A longer limit keeps everything.
+        let deleted = delete_older(&storage, 3 * hour, &HashSet::new(), now).unwrap();
+        assert!(deleted.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

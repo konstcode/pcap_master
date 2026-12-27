@@ -16,14 +16,16 @@ pub mod codec;
 pub mod commands;
 pub mod message;
 pub mod replies;
+pub mod settings;
 
 pub use codec::{CodecError, handshake, read_message, write_message};
 pub use commands::Command;
 pub use message::{Hello, Message, Request, Response};
 pub use replies::{ErrorKind, ErrorReply, RecordingInfo, Reply, StatusReport};
+pub use settings::{CaptureSettings, MIN_FILE_BYTES};
 
 /// Bumped on any incompatible change to the messages; checked during the handshake.
-/// Version 2: `StatusReport` gained `recording`.
+/// Version 2: `StatusReport` gained `recording` and `capture`.
 pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Most index entries an agent returns in one [`Reply::Index`] page.
