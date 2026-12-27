@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO index_configs (name, toml) VALUES (?, ?)\n           RETURNING id AS \"id!: IndexConfigId\", created",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: IndexConfigId",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "created",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "created"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d5b2d0d88d14645a744ae0d388f0ed3c07b67fc836973f80831a0d247bcb9e12"
+}

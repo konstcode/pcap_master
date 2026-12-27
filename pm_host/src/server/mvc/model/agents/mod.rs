@@ -1,4 +1,6 @@
 use protocol::{Command, Message, Reply, Request};
+
+use super::index_configs::IndexConfigId;
 use sqlx::{
     Database, Decode, Encode, Row, Sqlite, Type,
     encode::IsNull,
@@ -34,6 +36,8 @@ pub struct Agent {
     pub port: i64,
     pub status: AgentStatus,
     pub created: String,
+    /// The index configuration this agent should use; `None` until one is assigned.
+    pub index_config: Option<IndexConfigId>,
 }
 
 #[derive(Debug)]
@@ -81,6 +85,7 @@ impl Agent {
             port: agent.port,
             status: AgentStatus::New,
             created: row.get("created"),
+            index_config: None,
         })
     }
 
@@ -112,6 +117,24 @@ impl Agent {
             self.ip = i;
         }
 
+        Ok(())
+    }
+
+    /// Choose the index configuration this agent should use. The caller checks that it
+    /// exists; the agent itself gets it the next time it is used.
+    pub async fn set_index_config(
+        &mut self,
+        db: &SqlitePool,
+        config: Option<IndexConfigId>,
+    ) -> anyhow::Result<()> {
+        sqlx::query!(
+            "UPDATE agents SET index_config_id = ? WHERE id = ?",
+            config,
+            self.id
+        )
+        .execute(db)
+        .await?;
+        self.index_config = config;
         Ok(())
     }
 
@@ -172,7 +195,8 @@ pub async fn load_all(db: &SqlitePool) -> sqlx::Result<Vec<Agent>> {
             ip AS "ip: Ip",
             port,
             status AS "status: AgentStatus",
-            created
+            created,
+            index_config_id AS "index_config: IndexConfigId"
             FROM agents
         "#
     )
@@ -266,6 +290,7 @@ mod tests {
             port: addr.port().into(),
             status: AgentStatus::New,
             created: String::new(),
+            index_config: None,
         };
         let request = agent.request_within(Duration::from_millis(100), Command::Ping);
         let err = tokio::time::timeout(Duration::from_secs(5), request)

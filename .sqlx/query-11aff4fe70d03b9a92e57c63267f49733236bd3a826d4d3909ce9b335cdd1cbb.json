@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, toml, created FROM index_configs WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "toml",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "toml"
+          }
+        }
+      },
+      {
+        "name": "created",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "created"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "11aff4fe70d03b9a92e57c63267f49733236bd3a826d4d3909ce9b335cdd1cbb"
+}

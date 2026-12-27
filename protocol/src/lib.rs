@@ -20,7 +20,15 @@ pub mod replies;
 pub use codec::{CodecError, handshake, read_message, write_message};
 pub use commands::Command;
 pub use message::{Hello, Message, Request, Response};
-pub use replies::{ErrorKind, ErrorReply, Reply, StatusReport};
+pub use replies::{ErrorKind, ErrorReply, RecordingInfo, Reply, StatusReport};
 
 /// Bumped on any incompatible change to the messages; checked during the handshake.
-pub const PROTOCOL_VERSION: u16 = 1;
+/// Version 2: `StatusReport` gained `recording`.
+pub const PROTOCOL_VERSION: u16 = 2;
+
+/// Most index entries an agent returns in one [`Reply::Index`] page.
+pub const MAX_QUERY_LIMIT: u64 = 10_000;
+
+/// Most messages one [`Command::FetchMessages`] may ask for. Each message is at most
+/// 64 KiB, so a full reply stays below [`codec::MAX_FRAME_LEN`].
+pub const MAX_FETCH_MESSAGES: usize = 200;

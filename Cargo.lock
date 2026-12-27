@@ -1141,6 +1141,7 @@ dependencies = [
  "postcard",
  "protocol",
  "serde",
+ "thiserror",
  "tokio",
  "tracing",
 ]
@@ -1156,6 +1157,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "maud",
+ "model",
+ "parsers",
+ "pm_agent",
  "protocol",
  "sqlx",
  "tokio",

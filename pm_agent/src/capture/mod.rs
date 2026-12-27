@@ -26,6 +26,16 @@ pub struct CaptureStatus {
     pub id: CaptureId,
     pub config: CaptureConfig,
     pub path: PathBuf,
+    /// When it started, in nanoseconds since the Unix epoch.
+    pub started_ns: u64,
+}
+
+/// Returned by [`CaptureCmd::Start`] when a recording is already running: the agent
+/// records one interface at a time for now.
+#[derive(Debug, thiserror::Error)]
+#[error("already recording on {interface}")]
+pub struct AlreadyRecording {
+    pub interface: String,
 }
 
 /// Commands sent to the capture task (usually from `control`).
@@ -60,18 +70,46 @@ pub async fn run(
     events: mpsc::Sender<CaptureEvent>,
 ) -> anyhow::Result<()> {
     let mut active: HashMap<CaptureId, CaptureStatus> = HashMap::new();
-    let mut next_id: CaptureId = 1;
+    // Continue after the captures already on disk, so a new recording never reuses (and
+    // overwrites) an old capture's id after a restart.
+    let mut next_id: CaptureId = {
+        let storage = storage.clone();
+        tokio::task::spawn_blocking(move || storage.capture_ids())
+            .await??
+            .last()
+            .map_or(1, |last| last + 1)
+    };
 
     while let Some(cmd) = cmds.recv().await {
         match cmd {
             CaptureCmd::Start { config, reply } => {
+                if let Some(running) = active.values().next() {
+                    let interface = running.config.interface.clone();
+                    let _ = reply.send(Err(AlreadyRecording { interface }.into()));
+                    continue;
+                }
                 let id = next_id;
-                next_id += 1;
                 let path = storage.capture_path(&id.to_string());
-                // TODO: spawn_blocking a libpcap capture writing to `path`.
+                // TODO: spawn_blocking a libpcap capture writing to `path`. Until then the
+                // file only gets a pcap header, so the recording is an empty capture.
+                if let Err(e) = tokio::fs::write(&path, EMPTY_PCAP).await {
+                    let e = anyhow::Error::new(e).context(format!("creating {}", path.display()));
+                    let _ = reply.send(Err(e));
+                    continue;
+                }
+                next_id += 1;
                 info!(id, interface = %config.interface, path = %path.display(), "capture started");
                 events.send(CaptureEvent::FileOpened { id }).await?;
-                active.insert(id, CaptureStatus { id, config, path });
+                let started_ns = now_ns();
+                active.insert(
+                    id,
+                    CaptureStatus {
+                        id,
+                        config,
+                        path,
+                        started_ns,
+                    },
+                );
                 let _ = reply.send(Ok(id));
             }
             CaptureCmd::Stop { id, reply } => match active.remove(&id) {
@@ -99,4 +137,16 @@ pub async fn run(
 
     info!("capture command channel closed, exiting");
     Ok(())
+}
+
+/// Pcap global header: little-endian magic, version 2.4, no time zone or accuracy,
+/// snaplen 262144, link type Ethernet.
+const EMPTY_PCAP: [u8; 24] = [
+    0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, 0, 0, 0,
+];
+
+fn now_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
 }

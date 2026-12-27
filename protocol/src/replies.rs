@@ -1,6 +1,6 @@
 //! Replies an agent sends back. Append new variants at the end (see the crate docs).
 
-use model::ConfigSummary;
+use model::{ConfigSummary, IndexPage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -12,12 +12,29 @@ pub enum Reply {
     Status(StatusReport),
     /// The configuration was saved and is now used.
     Configured,
+    /// One page of index entries; ask again with `next` as the cursor for more.
+    Index(IndexPage),
+    /// Message bytes, one per requested reference, in the same order.
+    Messages(Vec<Vec<u8>>),
+    RecordingStarted,
+    RecordingStopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusReport {
     /// `None` if the agent has no index configuration yet.
     pub index_config: Option<ConfigSummary>,
+    /// `None` if the agent is not recording.
+    pub recording: Option<RecordingInfo>,
+}
+
+/// The agent's active recording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingInfo {
+    pub interface: String,
+    pub filter: Option<String>,
+    /// When it started, in nanoseconds since the Unix epoch.
+    pub started_ns: u64,
 }
 
 /// Returned instead of a [`Reply`] when a command fails.
@@ -45,4 +62,6 @@ pub enum ErrorKind {
     Unsupported,
     /// Something went wrong on the agent while handling the command.
     Internal,
+    /// The agent has no index configuration; send one with `Configure` and retry.
+    NotConfigured,
 }

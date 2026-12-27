@@ -1,9 +1,11 @@
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{Request, Response, body};
+use hyper::{Request, Response, StatusCode, body};
 use std::sync::Arc;
 
 use super::super::model::agents::*;
+use super::super::model::index_configs::IndexConfigId;
+use super::index_configs::text;
 use super::view;
 use crate::server::State;
 
@@ -73,4 +75,36 @@ async fn try_add(req: Request<body::Incoming>, state: &State) -> anyhow::Result<
     let msg = format!("Added {} ({}:{})", agent.name, agent.ip, agent.port);
     state.add_agent(agent).await;
     Ok(msg)
+}
+
+/// POST /agents/assign-config — form fields: `agent_id`, `config_id` (empty to unassign).
+pub async fn assign_config(
+    req: Request<body::Incoming>,
+    state: Arc<State>,
+) -> Response<Full<Bytes>> {
+    match try_assign_config(req, &state).await {
+        Ok(msg) => text(StatusCode::OK, msg),
+        Err(e) => text(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn try_assign_config(req: Request<body::Incoming>, state: &State) -> anyhow::Result<String> {
+    let body = req.into_body().collect().await?.to_bytes();
+    let mut agent_id = None;
+    let mut config_id = None;
+    for (key, value) in form_urlencoded::parse(&body) {
+        match &*key {
+            "agent_id" => agent_id = Some(AgentId(value.parse()?)),
+            "config_id" if value.is_empty() => config_id = Some(None),
+            "config_id" => config_id = Some(Some(IndexConfigId(value.parse()?))),
+            _ => {}
+        }
+    }
+    let agent_id = agent_id.ok_or_else(|| anyhow::anyhow!("missing agent_id"))?;
+    let config_id = config_id.ok_or_else(|| anyhow::anyhow!("missing config_id"))?;
+    state.assign_config(agent_id, config_id).await?;
+    Ok(match config_id {
+        Some(id) => format!("agent {} now uses configuration {}\n", agent_id.0, id.0),
+        None => format!("agent {} has no configuration now\n", agent_id.0),
+    })
 }

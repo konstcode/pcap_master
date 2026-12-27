@@ -153,16 +153,27 @@ Early / experimental. The module layout above is the **target**, not the current
 What exists today:
 
 - `pm_host` and `pm_agent` are libraries with thin `host` and `agent` binaries (the target
-  has the names the other way round). Capture in the agent is a stub.
-- `protocol` has the host ⇆ agent messages and codec.
+  has the names the other way round). Capture in the agent is a stub: a recording makes
+  an empty pcap.
+- `protocol` has the host ⇆ agent messages and codec: `Status`, `Configure`, `QueryIndex`,
+  `FetchMessages`, `StartRecording` and `StopRecording`.
 - `model` has the protocol definition types, loaded from TOML.
 - `parsers` reads classic pcap files and applies a definition to UDP payloads.
 - `index` indexes a pcap by the fields an index template selects, answers queries, and
   fetches indexed messages. The agent's index task uses it.
 - The agent saves its protocol definition and index template in
   `<data dir>/config/index.toml` and loads them at startup. The `Status` command reports a
-  fingerprint of them, and `Configure` replaces them. The host doesn't send these commands
-  yet.
+  fingerprint of them, and `Configure` replaces them.
+- The host stores index configurations (definition + template in one TOML file) and which
+  one each agent uses. Its `bridge` module sends an agent its configuration when the
+  fingerprint differs, then queries the index and fetches and decodes messages into
+  view-ready data. No pages show this yet. Until they do, configurations go in with curl:
+
+  ```sh
+  curl --data-binary @config.toml 'localhost:3000/index-configs?name=trades'
+  curl localhost:3000/index-configs
+  curl -d agent_id=1 -d config_id=1 localhost:3000/agents/assign-config
+  ```
 
 `testdata/demo_feed` has a made-up protocol with a definition (`demo_md.toml`) and captures
 for tests.

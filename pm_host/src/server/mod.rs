@@ -11,6 +11,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 use mvc::agents::{self, Agent, AgentId};
+use mvc::model::index_configs::{self, IndexConfigId};
 use router::route;
 
 pub struct Server();
@@ -81,6 +82,27 @@ impl State {
     pub async fn get_agent(&self, agent_id: AgentId) -> Option<Agent> {
         let agents = self.agents.read().await;
         agents.iter().find(|a| a.id() == agent_id).cloned()
+    }
+
+    /// Choose the index configuration an agent should use, in the DB and in memory.
+    pub async fn assign_config(
+        &self,
+        agent_id: AgentId,
+        config: Option<IndexConfigId>,
+    ) -> anyhow::Result<()> {
+        if let Some(id) = config {
+            anyhow::ensure!(
+                index_configs::get(&self.db, id).await?.is_some(),
+                "unknown configuration {}",
+                id.0
+            );
+        }
+        let mut agents = self.agents.write().await;
+        let agent = agents
+            .iter_mut()
+            .find(|a| a.id() == agent_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown agent {}", agent_id.0))?;
+        agent.set_index_config(&self.db, config).await
     }
 
     /// Add an agent to the in-memory store (it must already be in the DB)

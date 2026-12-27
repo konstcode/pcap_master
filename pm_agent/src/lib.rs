@@ -15,6 +15,7 @@ pub mod storage;
 use std::path::PathBuf;
 
 use clap::Parser;
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tracing::info;
 
@@ -40,35 +41,58 @@ pub async fn start() -> anyhow::Result<()> {
     let storage = Storage::new(&args.data_dir);
     storage.init().await?;
     info!(data_dir = %storage.root().display(), "storage ready");
+    let listener = TcpListener::bind(("127.0.0.1", args.port)).await?;
+    info!(port = args.port, "agent listening");
 
+    // TODO: graceful shutdown (stop captures, flush files) instead of dropping the tasks.
+    tokio::select! {
+        r = run(storage, listener) => r,
+        r = tokio::signal::ctrl_c() => {
+            info!("shutdown requested");
+            r.map_err(Into::into)
+        }
+    }
+}
+
+/// Runs a whole agent: capture, index and control, serving host connections on
+/// `listener` and keeping its data in `storage` (which must be initialised). Returns
+/// only if a task fails; dropping the future stops the agent.
+pub async fn run(storage: Storage, listener: TcpListener) -> anyhow::Result<()> {
     let (capture_tx, capture_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (event_tx, event_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (index_tx, index_rx) = mpsc::channel(CHANNEL_CAPACITY);
 
-    let mut capture_task = tokio::spawn(capture::run(storage.clone(), capture_rx, event_tx));
-    let mut index_task = tokio::spawn(index::run(storage.clone(), event_rx, index_rx));
+    let mut capture_task = AbortOnDrop(tokio::spawn(capture::run(
+        storage.clone(),
+        capture_rx,
+        event_tx,
+    )));
+    let mut index_task = AbortOnDrop(tokio::spawn(index::run(
+        storage.clone(),
+        event_rx,
+        index_rx,
+    )));
     let handles = control::Handles {
         capture: capture_tx,
         index: index_tx,
         storage,
     };
-    let mut control_task = tokio::spawn(control::run(args.port, handles));
+    let mut control_task = AbortOnDrop(tokio::spawn(control::serve(listener, handles)));
 
-    let result = tokio::select! {
-        r = &mut control_task => task_result("control", r),
-        r = &mut capture_task => task_result("capture", r),
-        r = &mut index_task => task_result("index", r),
-        r = tokio::signal::ctrl_c() => {
-            info!("shutdown requested");
-            r.map_err(Into::into)
-        }
-    };
-
-    // TODO: graceful shutdown (stop captures, flush files) instead of aborting.
-    for task in [&control_task, &capture_task, &index_task] {
-        task.abort();
+    tokio::select! {
+        r = &mut control_task.0 => task_result("control", r),
+        r = &mut capture_task.0 => task_result("capture", r),
+        r = &mut index_task.0 => task_result("index", r),
     }
-    result
+}
+
+/// Aborts the task when dropped, so stopping [`run`] stops everything it started.
+struct AbortOnDrop(tokio::task::JoinHandle<anyhow::Result<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 fn task_result(

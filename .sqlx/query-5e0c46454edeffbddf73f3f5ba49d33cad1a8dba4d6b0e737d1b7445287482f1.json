@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!: IndexConfigId\", name, created FROM index_configs ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: IndexConfigId",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "created",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "index_configs",
+            "name": "created"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5e0c46454edeffbddf73f3f5ba49d33cad1a8dba4d6b0e737d1b7445287482f1"
+}

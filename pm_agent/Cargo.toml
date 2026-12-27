@@ -13,6 +13,7 @@ model.workspace = true
 index.workspace = true
 serde = { workspace = true }
 postcard = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 parsers = { workspace = true }

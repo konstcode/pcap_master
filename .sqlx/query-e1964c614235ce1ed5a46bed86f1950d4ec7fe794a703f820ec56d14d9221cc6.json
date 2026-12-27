@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n            SELECT id AS \"id: AgentId\",\n            name,\n            ip AS \"ip: Ip\",\n            port,\n            status AS \"status: AgentStatus\",\n            created\n            FROM agents\n        ",
+  "query": "\n            SELECT id AS \"id: AgentId\",\n            name,\n            ip AS \"ip: Ip\",\n            port,\n            status AS \"status: AgentStatus\",\n            created,\n            index_config_id AS \"index_config: IndexConfigId\"\n            FROM agents\n        ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "created"
           }
         }
+      },
+      {
+        "name": "index_config: IndexConfigId",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "index_config_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -79,8 +90,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "a670301e5ce699e246e2fcb0da7ab684daac760f7284a25b7c478bbaf2c2128a"
+  "hash": "e1964c614235ce1ed5a46bed86f1950d4ec7fe794a703f820ec56d14d9221cc6"
 }
